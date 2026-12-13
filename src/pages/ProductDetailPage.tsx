@@ -72,7 +72,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             {catName && (
               <button
                 type="button"
-                onClick={() => category && navigate(`/category/${category.slug}`)}
+                onClick={() => category && navigate(`/category/${category.slug}`, { scrollTop: false })}
                 className="text-xs font-semibold text-[#8E6345] hover:underline cursor-pointer"
               >
                 {catName}

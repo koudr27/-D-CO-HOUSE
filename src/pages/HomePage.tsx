@@ -23,7 +23,16 @@ export function HomePage() {
 
   const handleCategoryClick = (slug: string) => {
     setSelectedCategorySlug(slug);
-    scheduleSmoothScrollToElement('home-products-section', 1050);
+    scheduleSmoothScrollToElement('home-products-section');
+  };
+
+  const handleShopNowClick = () => {
+    if (selectedCategorySlug !== null) {
+      setSelectedCategorySlug(null);
+      scheduleSmoothScrollToElement('home-products-section');
+      return;
+    }
+    smoothScrollToElement('home-products-section');
   };
 
   const waDigits = (settings.whatsapp_number || '+213660131093').replace(/[^0-9]/g, '');
@@ -58,7 +67,7 @@ export function HomePage() {
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <button
                 type="button"
-                onClick={() => navigate('/products')}
+                onClick={handleShopNowClick}
                 className="btn-cta-shimmer h-12 px-7 rounded-full bg-[#8E6345] hover:bg-[#7A5339] text-white font-semibold text-sm sm:text-base inline-flex items-center gap-2.5 shadow-lg cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C89D72]"
               >
                 <span>{t.hero.cta}</span>
@@ -66,7 +75,7 @@ export function HomePage() {
               </button>
               <button
                 type="button"
-                onClick={() => smoothScrollToElement('categories-section', 1050)}
+                onClick={() => smoothScrollToElement('categories-section')}
                 className="btn-cta-secondary h-12 px-6 rounded-full bg-white/15 hover:bg-white/25 text-white border border-white/30 font-medium text-sm sm:text-base backdrop-blur-sm inline-flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C89D72]"
               >
                 <span>{t.hero.secondaryCta}</span>
@@ -190,7 +199,9 @@ export function HomePage() {
           <button
             type="button"
             onClick={() =>
-              navigate(activeHomeCategory ? `/category/${activeHomeCategory.slug}` : '/products')
+              activeHomeCategory
+                ? navigate(`/category/${activeHomeCategory.slug}`, { scrollTop: false })
+                : navigate('/products')
             }
             className="text-sm font-semibold text-[#8E6345] hover:text-[#7A5339] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
@@ -260,7 +271,7 @@ export function HomePage() {
           </div>
           <button
             type="button"
-            onClick={() => navigate('/products')}
+            onClick={handleShopNowClick}
             className="h-11 px-6 rounded-full bg-[#15120F] hover:bg-[#2A241E] text-white text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             {t.hero.cta}

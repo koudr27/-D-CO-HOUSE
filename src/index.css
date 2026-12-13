@@ -9,6 +9,7 @@
   }
 
   html {
+    scroll-behavior: auto;
     scroll-padding-top: 5.5rem;
     background-color: #FAF6F0;
     color: #1C1714;

@@ -6,7 +6,7 @@ import {
   INITIAL_STORE_SETTINGS,
 } from '../data/seedData';
 import { isSupabaseClientConfigured, supabase } from '../lib/supabase';
-import { smoothScrollToY } from '../utils/smoothScroll';
+import { scheduleSmoothScrollToY } from '../utils/smoothScroll';
 import type { CartItem, Category, DeliveryRate, Product, StoreSettings } from '../types/store';
 
 interface StoreContextValue {
@@ -80,7 +80,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     window.history.pushState({}, '', to);
     setCurrentPath(to);
     if (options?.scrollTop !== false) {
-      smoothScrollToY(0, 680);
+      scheduleSmoothScrollToY(0);
     }
   }, []);
 

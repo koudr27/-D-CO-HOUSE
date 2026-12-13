@@ -30,7 +30,7 @@ export function ProductsPage({ categorySlug }: ProductsPageProps) {
 
   useEffect(() => {
     if (!categorySlug && scrollTick === 0) return;
-    scheduleSmoothScrollToElement('category-products-section', 1050);
+    scheduleSmoothScrollToElement('category-products-section');
   }, [categorySlug, scrollTick]);
 
   const filtered = useMemo(() => {
