@@ -1,16 +1,31 @@
+import { useState } from 'react';
 import { ArrowLeft, ArrowRight, Banknote, ChevronDown, ChevronLeft, ChevronRight, Instagram, MessageCircle, Phone, ShieldCheck, Sparkles, Truck } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
 import { BRAND_ASSETS } from '../data/seedData';
 import { ProductCard } from '../components/ProductCard';
 import { SafeImage } from '../components/SafeImage';
+import { scheduleSmoothScrollToElement, smoothScrollToElement } from '../utils/smoothScroll';
 
 export function HomePage() {
   const { lang, dir, t } = useLanguage();
   const { categories, products, settings, navigate } = useStore();
+  const [selectedCategorySlug, setSelectedCategorySlug] = useState<string | null>(null);
 
   const featuredProducts = products.filter((p) => p.is_featured).slice(0, 4);
   const displayFeatured = featuredProducts.length > 0 ? featuredProducts : products.slice(0, 4);
+  const activeHomeCategory = selectedCategorySlug
+    ? categories.find((c) => c.slug === selectedCategorySlug) || null
+    : null;
+  const displayedHomeProducts = activeHomeCategory
+    ? products.filter((p) => p.category_id === activeHomeCategory.id)
+    : products;
+
+  const handleCategoryClick = (slug: string) => {
+    setSelectedCategorySlug(slug);
+    scheduleSmoothScrollToElement('home-products-section', 1050);
+  };
+
   const waDigits = (settings.whatsapp_number || '+213660131093').replace(/[^0-9]/g, '');
   const ArrowIcon = dir === 'rtl' ? ArrowLeft : ArrowRight;
   const ChevronDir = dir === 'rtl' ? ChevronLeft : ChevronRight;
@@ -51,9 +66,7 @@ export function HomePage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  document.getElementById('categories-section')?.scrollIntoView({ behavior: 'smooth' });
-                }}
+                onClick={() => smoothScrollToElement('categories-section', 1050)}
                 className="btn-cta-secondary h-12 px-6 rounded-full bg-white/15 hover:bg-white/25 text-white border border-white/30 font-medium text-sm sm:text-base backdrop-blur-sm inline-flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C89D72]"
               >
                 <span>{t.hero.secondaryCta}</span>
@@ -81,7 +94,10 @@ export function HomePage() {
       )}
 
       {/* 2. Categories Section */}
-      <section id="categories-section" className="max-w-[1280px] mx-auto px-4 sm:px-6 space-y-6">
+      <section
+        id="categories-section"
+        className="max-w-[1280px] mx-auto px-4 sm:px-6 space-y-6 scroll-mt-24 md:scroll-mt-28"
+      >
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
           <div>
             <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#1C1714]">
@@ -95,12 +111,18 @@ export function HomePage() {
           {categories.map((cat) => {
             const catTitle = lang === 'ar' ? cat.name_ar : cat.name_fr;
             const catDesc = lang === 'ar' ? cat.description_ar : cat.description_fr;
+            const isSelected = selectedCategorySlug === cat.slug;
             return (
               <button
                 key={cat.id}
                 type="button"
-                onClick={() => navigate(`/category/${cat.slug}`)}
-                className="group bg-[#F4ECE2] hover:bg-[#EFE4D6] border border-[#E6DDD0] rounded-2xl p-3 flex items-center gap-4 text-start transition-colors cursor-pointer"
+                onClick={() => handleCategoryClick(cat.slug)}
+                aria-pressed={isSelected}
+                className={`group rounded-2xl p-3 flex items-center gap-4 text-start transition-colors cursor-pointer border ${
+                  isSelected
+                    ? 'bg-[#EFE4D6] border-[#8E6345] ring-2 ring-[#8E6345]/30'
+                    : 'bg-[#F4ECE2] hover:bg-[#EFE4D6] border-[#E6DDD0]'
+                }`}
               >
                 <div className="w-24 h-24 rounded-xl overflow-hidden bg-white shrink-0 border border-[#E6DDD0]">
                   <SafeImage
@@ -141,15 +163,35 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* 4. All Products Section */}
-      <section className="max-w-[1280px] mx-auto px-4 sm:px-6 space-y-6">
-        <div className="flex items-center justify-between gap-4">
-          <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#1C1714]">
-            {t.home.allProductsTitle}
-          </h2>
+      {/* 4. All Products / Selected Category Products Section */}
+      <section
+        id="home-products-section"
+        className="max-w-[1280px] mx-auto px-4 sm:px-6 space-y-6 scroll-mt-24 md:scroll-mt-28"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#1C1714]">
+              {activeHomeCategory
+                ? lang === 'ar'
+                  ? activeHomeCategory.name_ar
+                  : activeHomeCategory.name_fr
+                : t.home.allProductsTitle}
+            </h2>
+            {activeHomeCategory && (
+              <button
+                type="button"
+                onClick={() => setSelectedCategorySlug(null)}
+                className="px-3.5 py-1.5 rounded-full text-xs font-semibold border border-[#E6DDD0] bg-white hover:border-[#8E6345] text-[#6B5E53] hover:text-[#1C1714] transition-colors cursor-pointer"
+              >
+                {t.filters.allCategories}
+              </button>
+            )}
+          </div>
           <button
             type="button"
-            onClick={() => navigate('/products')}
+            onClick={() =>
+              navigate(activeHomeCategory ? `/category/${activeHomeCategory.slug}` : '/products')
+            }
             className="text-sm font-semibold text-[#8E6345] hover:text-[#7A5339] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <span>{t.home.viewAll}</span>
@@ -157,10 +199,25 @@ export function HomePage() {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {products.map((product) => (
-            <ProductCard key={product.id} product={product} />
-          ))}
+        <div key={selectedCategorySlug || 'all'} className="category-products-enter">
+          {displayedHomeProducts.length === 0 ? (
+            <div className="bg-white border border-[#E6DDD0] rounded-2xl p-10 text-center space-y-3">
+              <p className="text-sm text-[#6B5E53]">{t.product.noProducts}</p>
+              <button
+                type="button"
+                onClick={() => setSelectedCategorySlug(null)}
+                className="px-5 py-2 rounded-full bg-[#8E6345] text-white text-xs font-semibold cursor-pointer"
+              >
+                {t.filters.allCategories}
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {displayedHomeProducts.map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
+            </div>
+          )}
         </div>
       </section>
 

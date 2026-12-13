@@ -7,11 +7,14 @@ import {
   EyeOff,
   FolderTree,
   KeyRound,
+  Lock,
   LogOut,
   MessageSquareWarning,
+  Minus,
   Package,
   Plus,
   RefreshCw,
+  Save,
   Settings,
   ShieldAlert,
   ShoppingCart,
@@ -80,6 +83,21 @@ export function AdminPage() {
   const [rateDrafts, setRateDrafts] = useState<
     Record<number, { home: string; office: string; active: boolean }>
   >({});
+
+  // Quick inline stock edits per product
+  const [stockDrafts, setStockDrafts] = useState<Record<string, string>>({});
+  const [savingStockId, setSavingStockId] = useState<string | null>(null);
+
+  // Admin password change state (strictly verified & updated via Supabase Auth, never persisted)
+  const [currentAdminPassword, setCurrentAdminPassword] = useState('');
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
+  const [showNewPw, setShowNewPw] = useState(false);
+  const [showConfirmPw, setShowConfirmPw] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [passwordChangeError, setPasswordChangeError] = useState<string | null>(null);
+  const [passwordChangeSuccess, setPasswordChangeSuccess] = useState<string | null>(null);
 
   const flashStatus = useCallback((msg: string) => {
     setErrorMessage(null);
@@ -244,6 +262,12 @@ export function AdminPage() {
         };
       }
       setRateDrafts(drafts);
+
+      const sDrafts: Record<string, string> = {};
+      for (const p of prodsRes.data || []) {
+        sDrafts[p.id] = String(p.stock_quantity);
+      }
+      setStockDrafts(sDrafts);
     } catch (err) {
       flashError(err instanceof Error ? err.message : 'Failed to load admin data');
     } finally {
@@ -428,6 +452,35 @@ export function AdminPage() {
     await refreshStore();
   };
 
+  const handleSaveProductStock = async (product: Product, explicitQty?: number) => {
+    if (!supabase || savingStockId) return;
+    const raw = explicitQty !== undefined ? explicitQty : Number(stockDrafts[product.id] ?? product.stock_quantity);
+    if (!Number.isFinite(raw)) {
+      flashError(lang === 'ar' ? 'يرجى إدخال كمية مخزون صحيحة' : 'Veuillez saisir une quantité valide');
+      return;
+    }
+    const nextQty = Math.max(0, Math.floor(raw));
+    setSavingStockId(product.id);
+    try {
+      const { error } = await supabase
+        .from('products')
+        .update({ stock_quantity: nextQty })
+        .eq('id', product.id);
+      if (error) {
+        flashError(error.message);
+        return;
+      }
+      setProducts((prev) =>
+        prev.map((item) => (item.id === product.id ? { ...item, stock_quantity: nextQty } : item))
+      );
+      setStockDrafts((prev) => ({ ...prev, [product.id]: String(nextQty) }));
+      await refreshStore();
+      flashStatus(t.admin.stock.savedMsg);
+    } finally {
+      setSavingStockId(null);
+    }
+  };
+
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase || !editingCategory) return;
@@ -531,6 +584,85 @@ export function AdminPage() {
     await loadOverview();
     await refreshStore();
     flashStatus(lang === 'ar' ? 'تم حفظ إعدادات المتجر' : 'Paramètres enregistrés');
+  };
+
+  const handleChangeAdminPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase || changingPassword) return;
+
+    setPasswordChangeError(null);
+    setPasswordChangeSuccess(null);
+
+    if (newAdminPassword !== confirmAdminPassword) {
+      setPasswordChangeError(t.admin.changePassword.mismatchError);
+      return;
+    }
+
+    const strongPattern = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
+    if (!strongPattern.test(newAdminPassword)) {
+      setPasswordChangeError(t.admin.changePassword.weakError);
+      return;
+    }
+
+    if (newAdminPassword === currentAdminPassword) {
+      setPasswordChangeError(t.admin.changePassword.samePasswordError);
+      return;
+    }
+
+    setChangingPassword(true);
+    try {
+      // 1. Re-verify current Supabase Auth user & admin role in profiles
+      const { data: userRes, error: userErr } = await supabase.auth.getUser();
+      if (userErr || !userRes?.user) {
+        setPasswordChangeError(t.admin.changePassword.unauthorizedError);
+        return;
+      }
+
+      const { data: adminProfile, error: profileErr } = await supabase
+        .from('profiles')
+        .select('id, email, role')
+        .eq('id', userRes.user.id)
+        .maybeSingle();
+
+      if (profileErr || !adminProfile || adminProfile.role !== 'admin') {
+        setPasswordChangeError(t.admin.changePassword.unauthorizedError);
+        return;
+      }
+
+      const targetEmail = (adminProfile.email || userRes.user.email || verifiedEmail || '').trim();
+      if (!targetEmail) {
+        setPasswordChangeError(t.admin.changePassword.unauthorizedError);
+        return;
+      }
+
+      // 2. Verify current password genuinely against Supabase Auth
+      const { data: verifyData, error: verifyErr } = await supabase.auth.signInWithPassword({
+        email: targetEmail,
+        password: currentAdminPassword,
+      });
+
+      if (verifyErr || !verifyData?.user || verifyData.user.id !== userRes.user.id) {
+        setPasswordChangeError(t.admin.changePassword.wrongCurrentError);
+        return;
+      }
+
+      // 3. Update password securely via Supabase Auth (never stored or logged locally)
+      const { error: updateErr } = await supabase.auth.updateUser({
+        password: newAdminPassword,
+      });
+
+      if (updateErr) {
+        setPasswordChangeError(updateErr.message);
+        return;
+      }
+
+      setCurrentAdminPassword('');
+      setNewAdminPassword('');
+      setConfirmAdminPassword('');
+      setPasswordChangeSuccess(t.admin.changePassword.successMsg);
+    } finally {
+      setChangingPassword(false);
+    }
   };
 
   const handleTestWhatsApp = async () => {
@@ -896,15 +1028,30 @@ export function AdminPage() {
             </div>
             <div className="divide-y divide-[#EFE6DA]">
               {products.map((p) => (
-                <div key={p.id} className="py-2.5 flex items-center justify-between text-sm">
-                  <span>{lang === 'ar' ? p.name_ar : p.name_fr}</span>
-                  <span
-                    className={`font-mono-num font-semibold ${
-                      p.stock_quantity <= 5 ? 'text-rose-700' : 'text-emerald-700'
-                    }`}
-                  >
-                    {p.stock_quantity}
-                  </span>
+                <div key={p.id} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                  <span className="truncate">{lang === 'ar' ? p.name_ar : p.name_fr}</span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {p.stock_quantity === 0 ? (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-800 border border-rose-200">
+                        {t.admin.stock.statusOut}
+                      </span>
+                    ) : p.stock_quantity <= 5 ? (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                        {t.admin.stock.statusLow}
+                      </span>
+                    ) : null}
+                    <span
+                      className={`font-mono-num font-semibold ${
+                        p.stock_quantity === 0
+                          ? 'text-rose-700'
+                          : p.stock_quantity <= 5
+                          ? 'text-amber-700'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      {p.stock_quantity}
+                    </span>
+                  </div>
                 </div>
               ))}
             </div>
@@ -941,6 +1088,24 @@ export function AdminPage() {
               <span>{lang === 'ar' ? 'إضافة منتج' : 'Ajouter un produit'}</span>
             </button>
           </div>
+
+          {metrics.lowStockProducts.length > 0 && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs sm:text-sm text-amber-950">
+                <div className="font-bold">{t.admin.stock.alertTitle}</div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1">
+                  <span className="font-mono-num text-rose-800 font-semibold">
+                    {products.filter((p) => p.stock_quantity === 0).length} {t.admin.stock.outOfStockCount}
+                  </span>
+                  <span className="font-mono-num text-amber-900 font-semibold">
+                    {products.filter((p) => p.stock_quantity > 0 && p.stock_quantity <= 5).length}{' '}
+                    {t.admin.stock.lowStockCount}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
 
           {editingProduct && (
             <form
@@ -1126,68 +1291,176 @@ export function AdminPage() {
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {products.map((p) => (
-              <div key={p.id} className="bg-white border border-[#E6DDD0] rounded-2xl p-4 space-y-3">
-                <div className="flex gap-3">
-                  <div className="w-20 h-20 rounded-xl overflow-hidden bg-[#F4ECE2] shrink-0">
-                    <SafeImage src={p.image_url} alt={p.name_ar} className="w-full h-full object-cover" />
+            {products.map((p) => {
+              const draftStr = stockDrafts[p.id] ?? String(p.stock_quantity);
+              const draftNum = Math.max(0, Math.floor(Number(draftStr || 0)));
+              const stockChanged = draftStr !== String(p.stock_quantity);
+              const isOut = p.stock_quantity === 0;
+              const isLow = p.stock_quantity > 0 && p.stock_quantity <= 5;
+              const isSavingThis = savingStockId === p.id;
+
+              return (
+                <div
+                  key={p.id}
+                  className={`bg-white border rounded-2xl p-4 space-y-3 ${
+                    isOut ? 'border-rose-300' : isLow ? 'border-amber-300' : 'border-[#E6DDD0]'
+                  }`}
+                >
+                  <div className="flex gap-3">
+                    <div className="w-20 h-20 rounded-xl overflow-hidden bg-[#F4ECE2] shrink-0">
+                      <SafeImage src={p.image_url} alt={p.name_ar} className="w-full h-full object-cover" />
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="font-bold text-sm text-[#1C1714] line-clamp-2">
+                        {lang === 'ar' ? p.name_ar : p.name_fr}
+                      </div>
+                      <div className="font-mono-num text-sm font-bold text-[#8E6345]">
+                        {formatCurrency(p.price, lang)}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span
+                          className={`px-2 py-0.5 rounded-full border font-semibold ${
+                            isOut
+                              ? 'bg-rose-50 text-rose-800 border-rose-200'
+                              : isLow
+                              ? 'bg-amber-50 text-amber-800 border-amber-200'
+                              : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          }`}
+                        >
+                          {isOut
+                            ? t.admin.stock.statusOut
+                            : isLow
+                            ? t.admin.stock.statusLow
+                            : t.admin.stock.statusOk}
+                        </span>
+                        <span className="text-[#6B5E53] font-mono-num">
+                          {p.is_published
+                            ? lang === 'ar'
+                              ? 'ظاهر'
+                              : 'Visible'
+                            : lang === 'ar'
+                            ? 'مخفي'
+                            : 'Masqué'}
+                        </span>
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <div className="font-bold text-sm text-[#1C1714] line-clamp-2">
-                      {lang === 'ar' ? p.name_ar : p.name_fr}
+
+                  {/* Quick Inline Stock Management */}
+                  <div className="rounded-xl bg-[#FAF6F0] border border-[#E6DDD0] p-2.5 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-[#4B4138]">{t.admin.stock.currentStock}</span>
+                      <span
+                        className={`font-mono-num font-bold ${
+                          isOut ? 'text-rose-700' : isLow ? 'text-amber-800' : 'text-emerald-700'
+                        }`}
+                      >
+                        {p.stock_quantity}
+                      </span>
                     </div>
-                    <div className="font-mono-num text-sm font-bold text-[#8E6345]">
-                      {formatCurrency(p.price, lang)}
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={draftNum <= 0 || isSavingThis}
+                        aria-label={t.admin.stock.decreaseAria}
+                        onClick={() =>
+                          setStockDrafts((prev) => ({
+                            ...prev,
+                            [p.id]: String(Math.max(0, draftNum - 1)),
+                          }))
+                        }
+                        className="w-8 h-8 rounded-lg border border-[#E6DDD0] bg-white hover:bg-[#EFE6DA] disabled:opacity-40 flex items-center justify-center text-[#1C1714] cursor-pointer shrink-0"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        aria-label={t.admin.stock.currentStock}
+                        value={draftStr}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === '' || /^\d+$/.test(val)) {
+                            setStockDrafts((prev) => ({ ...prev, [p.id]: val }));
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSaveProductStock(p);
+                          }
+                        }}
+                        className="flex-1 min-w-0 h-8 rounded-lg border border-[#E6DDD0] bg-white px-2 text-center text-xs font-mono-num font-semibold focus:outline-none focus:border-[#8E6345]"
+                      />
+                      <button
+                        type="button"
+                        disabled={isSavingThis}
+                        aria-label={t.admin.stock.increaseAria}
+                        onClick={() =>
+                          setStockDrafts((prev) => ({
+                            ...prev,
+                            [p.id]: String(draftNum + 1),
+                          }))
+                        }
+                        className="w-8 h-8 rounded-lg border border-[#E6DDD0] bg-white hover:bg-[#EFE6DA] disabled:opacity-40 flex items-center justify-center text-[#1C1714] cursor-pointer shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!stockChanged || isSavingThis || draftStr === ''}
+                        onClick={() => void handleSaveProductStock(p)}
+                        className={`h-8 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 transition-colors shrink-0 ${
+                          stockChanged && draftStr !== ''
+                            ? 'bg-[#8E6345] hover:bg-[#7A5339] text-white cursor-pointer'
+                            : 'bg-[#E6DDD0]/60 text-[#6B5E53] cursor-not-allowed'
+                        }`}
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>{isSavingThis ? t.admin.stock.savingStock : lang === 'ar' ? 'حفظ' : 'OK'}</span>
+                      </button>
                     </div>
-                    <div className="text-xs text-[#6B5E53] font-mono-num">
-                      {lang === 'ar' ? 'المخزون:' : 'Stock:'} {p.stock_quantity} ·{' '}
-                      {p.is_published
-                        ? lang === 'ar'
-                          ? 'ظاهر'
-                          : 'Visible'
-                        : lang === 'ar'
-                        ? 'مخفي'
-                        : 'Masqué'}
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-[#EFE6DA]">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleProductVisibility(p)}
+                      className="text-xs font-medium text-[#6B5E53] hover:text-[#1C1714] inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      {p.is_published ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                      <span>
+                        {p.is_published
+                          ? lang === 'ar'
+                            ? 'إخفاء'
+                            : 'Masquer'
+                          : lang === 'ar'
+                          ? 'إظهار'
+                          : 'Publier'}
+                      </span>
+                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingProduct(p)}
+                        className="px-3 py-1 rounded-lg bg-[#FAF6F0] hover:bg-[#EFE6DA] text-xs font-semibold text-[#1C1714] cursor-pointer"
+                      >
+                        {lang === 'ar' ? 'تعديل' : 'Modifier'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteProduct(p.id)}
+                        aria-label="Delete"
+                        className="p-1.5 text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center justify-between pt-2 border-t border-[#EFE6DA]">
-                  <button
-                    type="button"
-                    onClick={() => handleToggleProductVisibility(p)}
-                    className="text-xs font-medium text-[#6B5E53] hover:text-[#1C1714] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    {p.is_published ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    <span>
-                      {p.is_published
-                        ? lang === 'ar'
-                          ? 'إخفاء'
-                          : 'Masquer'
-                        : lang === 'ar'
-                        ? 'إظهار'
-                        : 'Publier'}
-                    </span>
-                  </button>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditingProduct(p)}
-                      className="px-3 py-1 rounded-lg bg-[#FAF6F0] hover:bg-[#EFE6DA] text-xs font-semibold text-[#1C1714] cursor-pointer"
-                    >
-                      {lang === 'ar' ? 'تعديل' : 'Modifier'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteProduct(p.id)}
-                      aria-label="Delete"
-                      className="p-1.5 text-rose-700 hover:bg-rose-50 rounded-lg cursor-pointer"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -1539,82 +1812,203 @@ export function AdminPage() {
         </div>
       )}
 
-      {/* TAB 6: SETTINGS & WHATSAPP LOGS */}
-      {activeTab === 'settings' && settingsForm && (
+      {/* TAB 6: SETTINGS, ADMIN PASSWORD & WHATSAPP LOGS */}
+      {activeTab === 'settings' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+          {settingsForm && (
+            <form
+              onSubmit={handleSaveSettings}
+              className="bg-white border border-[#E6DDD0] rounded-2xl p-6 space-y-4"
+            >
+              <h2 className="font-bold text-lg text-[#1C1714]">
+                {lang === 'ar' ? 'إعدادات المتجر الأساسية' : 'Paramètres de la boutique'}
+              </h2>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">{lang === 'ar' ? 'اسم المتجر' : 'Nom de la boutique'}</span>
+                <input
+                  type="text"
+                  value={settingsForm.store_name}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, store_name: e.target.value })}
+                  className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 text-sm"
+                />
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">{lang === 'ar' ? 'رقم الهاتف' : 'Téléphone'}</span>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={settingsForm.phone}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, phone: e.target.value })}
+                    className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 text-sm font-mono-num"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-xs font-medium">WhatsApp (+213...)</span>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={settingsForm.whatsapp_number}
+                    onChange={(e) => setSettingsForm({ ...settingsForm, whatsapp_number: e.target.value })}
+                    className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 text-sm font-mono-num"
+                  />
+                </label>
+              </div>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">Instagram URL</span>
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={settingsForm.instagram_url}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, instagram_url: e.target.value })}
+                  className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 text-sm"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-xs font-medium">Facebook URL</span>
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={settingsForm.facebook_url}
+                  onChange={(e) => setSettingsForm({ ...settingsForm, facebook_url: e.target.value })}
+                  className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 text-sm"
+                />
+              </label>
+
+              <button
+                type="submit"
+                className="h-11 px-6 rounded-full bg-[#8E6345] hover:bg-[#7A5339] text-white text-sm font-semibold cursor-pointer"
+              >
+                {lang === 'ar' ? 'حفظ الإعدادات' : 'Enregistrer les paramètres'}
+              </button>
+            </form>
+          )}
+
+          {/* Change Admin Password (Supabase Auth verified) */}
           <form
-            onSubmit={handleSaveSettings}
+            onSubmit={handleChangeAdminPassword}
             className="bg-white border border-[#E6DDD0] rounded-2xl p-6 space-y-4"
           >
-            <h2 className="font-bold text-lg text-[#1C1714]">
-              {lang === 'ar' ? 'إعدادات المتجر الأساسية' : 'Paramètres de la boutique'}
-            </h2>
-
-            <label className="block space-y-1">
-              <span className="text-xs font-medium">{lang === 'ar' ? 'اسم المتجر' : 'Nom de la boutique'}</span>
-              <input
-                type="text"
-                value={settingsForm.store_name}
-                onChange={(e) => setSettingsForm({ ...settingsForm, store_name: e.target.value })}
-                className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 text-sm"
-              />
-            </label>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <label className="block space-y-1">
-                <span className="text-xs font-medium">{lang === 'ar' ? 'رقم الهاتف' : 'Téléphone'}</span>
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={settingsForm.phone}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, phone: e.target.value })}
-                  className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 text-sm font-mono-num"
-                />
-              </label>
-              <label className="block space-y-1">
-                <span className="text-xs font-medium">WhatsApp (+213...)</span>
-                <input
-                  type="text"
-                  dir="ltr"
-                  value={settingsForm.whatsapp_number}
-                  onChange={(e) => setSettingsForm({ ...settingsForm, whatsapp_number: e.target.value })}
-                  className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 text-sm font-mono-num"
-                />
-              </label>
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-[#F4ECE2] text-[#8E6345] flex items-center justify-center shrink-0">
+                <Lock className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="font-bold text-lg text-[#1C1714]">{t.admin.changePassword.title}</h2>
+                <p className="text-xs text-[#6B5E53]">{t.admin.changePassword.subtitle}</p>
+              </div>
             </div>
 
+            {passwordChangeError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{passwordChangeError}</span>
+              </div>
+            )}
+
+            {passwordChangeSuccess && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs sm:text-sm flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{passwordChangeSuccess}</span>
+              </div>
+            )}
+
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Instagram URL</span>
-              <input
-                type="url"
-                dir="ltr"
-                value={settingsForm.instagram_url}
-                onChange={(e) => setSettingsForm({ ...settingsForm, instagram_url: e.target.value })}
-                className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 text-sm"
-              />
+              <span className="text-xs font-medium text-[#1C1714]">
+                {t.admin.changePassword.currentPassword} *
+              </span>
+              <div className="relative">
+                <input
+                  type={showCurrentPw ? 'text' : 'password'}
+                  required
+                  dir="ltr"
+                  autoComplete="current-password"
+                  value={currentAdminPassword}
+                  onChange={(e) => setCurrentAdminPassword(e.target.value)}
+                  className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 pe-10 text-sm focus:outline-none focus:border-[#8E6345]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentPw((v) => !v)}
+                  aria-label={showCurrentPw ? 'Hide' : 'Show'}
+                  className="absolute inset-y-0 end-2.5 flex items-center text-[#6B5E53] hover:text-[#1C1714] cursor-pointer"
+                >
+                  {showCurrentPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </label>
 
             <label className="block space-y-1">
-              <span className="text-xs font-medium">Facebook URL</span>
-              <input
-                type="url"
-                dir="ltr"
-                value={settingsForm.facebook_url}
-                onChange={(e) => setSettingsForm({ ...settingsForm, facebook_url: e.target.value })}
-                className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 text-sm"
-              />
+              <span className="text-xs font-medium text-[#1C1714]">
+                {t.admin.changePassword.newPassword} *
+              </span>
+              <div className="relative">
+                <input
+                  type={showNewPw ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  dir="ltr"
+                  autoComplete="new-password"
+                  value={newAdminPassword}
+                  onChange={(e) => setNewAdminPassword(e.target.value)}
+                  className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 pe-10 text-sm focus:outline-none focus:border-[#8E6345]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewPw((v) => !v)}
+                  aria-label={showNewPw ? 'Hide' : 'Show'}
+                  className="absolute inset-y-0 end-2.5 flex items-center text-[#6B5E53] hover:text-[#1C1714] cursor-pointer"
+                >
+                  {showNewPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <span className="block text-[11px] text-[#6B5E53]">{t.admin.changePassword.strengthHint}</span>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-[#1C1714]">
+                {t.admin.changePassword.confirmPassword} *
+              </span>
+              <div className="relative">
+                <input
+                  type={showConfirmPw ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  dir="ltr"
+                  autoComplete="new-password"
+                  value={confirmAdminPassword}
+                  onChange={(e) => setConfirmAdminPassword(e.target.value)}
+                  className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 pe-10 text-sm focus:outline-none focus:border-[#8E6345]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPw((v) => !v)}
+                  aria-label={showConfirmPw ? 'Hide' : 'Show'}
+                  className="absolute inset-y-0 end-2.5 flex items-center text-[#6B5E53] hover:text-[#1C1714] cursor-pointer"
+                >
+                  {showConfirmPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </label>
 
             <button
               type="submit"
-              className="h-11 px-6 rounded-full bg-[#8E6345] hover:bg-[#7A5339] text-white text-sm font-semibold cursor-pointer"
+              disabled={changingPassword}
+              className="h-11 px-6 rounded-full bg-[#15120F] hover:bg-[#2A241E] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
             >
-              {lang === 'ar' ? 'حفظ الإعدادات' : 'Enregistrer les paramètres'}
+              <KeyRound className="w-4 h-4" />
+              <span>
+                {changingPassword ? t.admin.changePassword.submittingBtn : t.admin.changePassword.submitBtn}
+              </span>
             </button>
           </form>
 
           {/* WhatsApp Business Cloud API Status & Logs */}
-          <div className="bg-white border border-[#E6DDD0] rounded-2xl p-6 space-y-4">
+          <div className="lg:col-span-2 bg-white border border-[#E6DDD0] rounded-2xl p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-bold text-lg text-[#1C1714]">
                 {lang === 'ar' ? 'سجل إشعارات WhatsApp API' : 'Journal WhatsApp Cloud API'}

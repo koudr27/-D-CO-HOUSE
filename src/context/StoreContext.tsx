@@ -6,6 +6,7 @@ import {
   INITIAL_STORE_SETTINGS,
 } from '../data/seedData';
 import { isSupabaseClientConfigured, supabase } from '../lib/supabase';
+import { smoothScrollToY } from '../utils/smoothScroll';
 import type { CartItem, Category, DeliveryRate, Product, StoreSettings } from '../types/store';
 
 interface StoreContextValue {
@@ -26,7 +27,7 @@ interface StoreContextValue {
   clearCart: () => void;
   refreshStore: () => Promise<void>;
   currentPath: string;
-  navigate: (to: string) => void;
+  navigate: (to: string, options?: { scrollTop?: boolean }) => void;
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -74,11 +75,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const navigate = useCallback((to: string) => {
+  const navigate = useCallback((to: string, options?: { scrollTop?: boolean }) => {
     if (to === window.location.pathname + window.location.search) return;
     window.history.pushState({}, '', to);
     setCurrentPath(to);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (options?.scrollTop !== false) {
+      smoothScrollToY(0, 680);
+    }
   }, []);
 
   const loadFromDirectSupabase = useCallback(async (): Promise<boolean> => {

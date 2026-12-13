@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { RotateCcw, Search } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
 import { ProductCard } from '../components/ProductCard';
+import { scheduleSmoothScrollToElement } from '../utils/smoothScroll';
 
 interface ProductsPageProps {
   categorySlug?: string;
@@ -20,10 +21,17 @@ export function ProductsPage({ categorySlug }: ProductsPageProps) {
   const [maxPrice, setMaxPrice] = useState<string>('');
   const [sortBy, setSortBy] = useState<'default' | 'price_asc' | 'price_desc'>('default');
 
+  const [scrollTick, setScrollTick] = useState(0);
+
   const activeCategory = useMemo(
     () => categories.find((c) => c.slug === categorySlug),
     [categories, categorySlug]
   );
+
+  useEffect(() => {
+    if (!categorySlug && scrollTick === 0) return;
+    scheduleSmoothScrollToElement('category-products-section', 1050);
+  }, [categorySlug, scrollTick]);
 
   const filtered = useMemo(() => {
     let list = [...products];
@@ -80,7 +88,10 @@ export function ProductsPage({ categorySlug }: ProductsPageProps) {
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          onClick={() => navigate('/products')}
+          onClick={() => {
+            navigate('/products', { scrollTop: false });
+            setScrollTick((n) => n + 1);
+          }}
           className={`px-4 py-2 rounded-full text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
             !activeCategory
               ? 'bg-[#15120F] text-white'
@@ -95,7 +106,12 @@ export function ProductsPage({ categorySlug }: ProductsPageProps) {
             <button
               key={cat.id}
               type="button"
-              onClick={() => navigate(`/category/${cat.slug}`)}
+              onClick={() => {
+                if (!isSelected) {
+                  navigate(`/category/${cat.slug}`, { scrollTop: false });
+                }
+                setScrollTick((n) => n + 1);
+              }}
               className={`px-4 py-2 rounded-full text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
                 isSelected
                   ? 'bg-[#8E6345] text-white'
@@ -172,34 +188,46 @@ export function ProductsPage({ categorySlug }: ProductsPageProps) {
         </div>
       </div>
 
-      <div className="text-xs font-medium text-[#6B5E53] font-mono-num">
-        {filtered.length} {t.filters.resultsCount}
-      </div>
+      <section
+        id="category-products-section"
+        className="scroll-mt-24 md:scroll-mt-28 space-y-4 min-h-[65vh]"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6DDD0] pb-3">
+          <h2 className="font-display text-lg sm:text-xl font-bold text-[#1C1714]">
+            {pageTitle}
+          </h2>
+          <div className="text-xs font-medium text-[#6B5E53] font-mono-num">
+            {filtered.length} {t.filters.resultsCount}
+          </div>
+        </div>
 
-      {filtered.length === 0 ? (
-        <div className="bg-white border border-[#E6DDD0] rounded-2xl p-12 text-center space-y-3">
-          <p className="text-[#6B5E53]">{t.product.noProducts}</p>
-          <button
-            type="button"
-            onClick={() => {
-              setSearch('');
-              setAvailability('all');
-              setMaxPrice('');
-              setSortBy('default');
-              navigate('/products');
-            }}
-            className="px-5 py-2 rounded-full bg-[#8E6345] text-white text-sm font-semibold cursor-pointer"
-          >
-            {t.filters.reset}
-          </button>
+        <div key={activeCategory?.id || 'all'} className="category-products-enter">
+          {filtered.length === 0 ? (
+            <div className="bg-white border border-[#E6DDD0] rounded-2xl p-12 text-center space-y-3">
+              <p className="text-[#6B5E53]">{t.product.noProducts}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setAvailability('all');
+                  setMaxPrice('');
+                  setSortBy('default');
+                  navigate('/products');
+                }}
+                className="px-5 py-2 rounded-full bg-[#8E6345] text-white text-sm font-semibold cursor-pointer"
+              >
+                {t.filters.reset}
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+              {filtered.map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
+            </div>
+          )}
         </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filtered.map((product) => (
-            <ProductCard key={product.id} product={product} />
-          ))}
-        </div>
-      )}
+      </section>
     </div>
   );
 }
