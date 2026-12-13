@@ -1,0 +1,6 @@
+{
+  "name": "Deco House",
+  "description": "متجر Deco House للديكور المنزلي الفاخر في الجزائر — صواني تقديم ذهبية، حوامل عرض، مرايا زينة، مزهريات وعلب مجوهرات مع التوصيل لجميع الولايات والدفع عند الاستلام.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,103 @@
+import { useState } from 'react';
+import { Check, ShoppingBag } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
+import { useStore } from '../context/StoreContext';
+import { formatCurrency } from '../i18n/translations';
+import type { Product } from '../types/store';
+import { SafeImage } from './SafeImage';
+
+export function ProductCard({ product }: { product: Product }) {
+  const { lang, t } = useLanguage();
+  const { categories, addToCart, navigate, setCartDrawerOpen } = useStore();
+  const [feedback, setFeedback] = useState<'idle' | 'added' | 'limit'>('idle');
+
+  const category = categories.find((c) => c.id === product.category_id);
+  const name = lang === 'ar' ? product.name_ar : product.name_fr;
+  const catName = category ? (lang === 'ar' ? category.name_ar : category.name_fr) : '';
+  const outOfStock = product.stock_quantity <= 0;
+
+  const handleAdd = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const res = addToCart(product.id, 1);
+    if (res.ok) {
+      setFeedback('added');
+      setCartDrawerOpen(true);
+      setTimeout(() => setFeedback('idle'), 1600);
+    } else if (res.reason === 'limit') {
+      setFeedback('limit');
+      setTimeout(() => setFeedback('idle'), 2000);
+    }
+  };
+
+  return (
+    <article
+      onClick={() => navigate(`/product/${product.slug}`)}
+      className="group bg-white rounded-2xl border border-[#E6DDD0] overflow-hidden flex flex-col justify-between transition-transform duration-200 hover:-translate-y-0.5 hover:shadow-md cursor-pointer"
+    >
+      <div>
+        <div className="relative aspect-[4/3] bg-[#F4ECE2] overflow-hidden">
+          <SafeImage
+            src={product.image_url}
+            alt={name}
+            className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+          />
+          {outOfStock && (
+            <div className="absolute inset-0 bg-black/45 flex items-center justify-center">
+              <span className="px-3 py-1 rounded-md bg-[#15120F]/90 text-[#FAF6F0] text-xs font-semibold">
+                {t.product.outOfStock}
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="p-4 sm:p-5 space-y-2">
+          {catName && (
+            <div className="text-xs text-[#8E6345] font-medium truncate">
+              {catName}
+            </div>
+          )}
+          <h3 className="text-base font-semibold text-[#1C1714] leading-snug line-clamp-2 min-h-[2.75rem]">
+            {name}
+          </h3>
+          <div className="flex flex-wrap items-baseline justify-between gap-2 pt-1">
+            <span className="font-mono-num text-base font-bold text-[#8E6345]">
+              {formatCurrency(product.price, lang)}
+            </span>
+            {product.is_demo_price && (
+              <span className="text-[11px] text-[#6B5E53]">
+                {t.product.demoPriceNotice}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="px-4 sm:px-5 pb-4 sm:pb-5 pt-1">
+        <button
+          type="button"
+          disabled={outOfStock}
+          onClick={handleAdd}
+          className={`w-full h-10 rounded-full text-sm font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+            feedback === 'added'
+              ? 'bg-emerald-700 text-white'
+              : 'bg-[#8E6345] hover:bg-[#7A5339] text-white'
+          }`}
+        >
+          {feedback === 'added' ? (
+            <>
+              <Check className="w-4 h-4" />
+              <span>{t.product.addedToCart}</span>
+            </>
+          ) : feedback === 'limit' ? (
+            <span className="text-xs">{t.cart.stockLimitReached}</span>
+          ) : (
+            <>
+              <ShoppingBag className="w-4 h-4" />
+              <span>{outOfStock ? t.product.outOfStock : t.product.addToCart}</span>
+            </>
+          )}
+        </button>
+      </div>
+    </article>
+  );
+}

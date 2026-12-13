@@ -1,0 +1,15 @@
+name = "deco-house-api"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+[vars]
+SUPABASE_URL = "https://kgtkzaiygqcjoupvdvdx.supabase.co"
+WHATSAPP_RECIPIENT_PHONE = "+213660131093"
+
+# Configure sensitive secrets with:
+# wrangler secret put SUPABASE_PUBLISHABLE_KEY
+# wrangler secret put SUPABASE_ANON_KEY
+# wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+# wrangler secret put WHATSAPP_ACCESS_TOKEN
+# wrangler secret put WHATSAPP_PHONE_NUMBER_ID
+# wrangler secret put WHATSAPP_BUSINESS_ACCOUNT_ID
