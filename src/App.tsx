@@ -3,6 +3,7 @@ import { MotionConfig } from 'motion/react';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { Header } from './components/Header';
+import { AnnouncementBar } from './components/AnnouncementBar';
 import { Footer } from './components/Footer';
 import { CartDrawer } from './components/CartDrawer';
 import { FloatingContactButton } from './components/FloatingContactButton';
@@ -106,6 +107,7 @@ function AppRouter() {
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF6F0] text-[#1C1714]">
       <RouteMetadataSync />
+      <AnnouncementBar />
       <Header />
       <main className="flex-1">
         <PageTransition routeKey={cleanPath}>{page}</PageTransition>

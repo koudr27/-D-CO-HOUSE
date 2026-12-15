@@ -306,3 +306,22 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #8E6345;
 }
+
+@keyframes announcement-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.announcement-track {
+  display: flex;
+  width: max-content;
+  min-width: max-content;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  animation: announcement-marquee 15s linear infinite !important;
+  will-change: transform;
+}
