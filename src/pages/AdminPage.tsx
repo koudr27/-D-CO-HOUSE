@@ -29,6 +29,7 @@ import { formatCurrency, STATUS_LABELS } from '../i18n/translations';
 import {
   isSupabaseClientConfigured,
   supabase,
+  supabaseAuthDiagnostics,
   SUPABASE_PROJECT_URL,
 } from '../lib/supabase';
 import type {
@@ -61,6 +62,11 @@ export function AdminPage() {
   const [authLoading, setAuthLoading] = useState(true);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authDiagnosticHint, setAuthDiagnosticHint] = useState<string | null>(null);
+  const [sendingForgotPassword, setSendingForgotPassword] = useState(false);
+  const [forgotPasswordMessage, setForgotPasswordMessage] = useState<string | null>(null);
+  const manualLoginInFlightRef = useRef(false);
+  const passwordChangeInFlightRef = useRef(false);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [loadingData, setLoadingData] = useState(false);
@@ -101,6 +107,8 @@ export function AdminPage() {
   const [changingPassword, setChangingPassword] = useState(false);
   const [passwordChangeError, setPasswordChangeError] = useState<string | null>(null);
   const [passwordChangeSuccess, setPasswordChangeSuccess] = useState<string | null>(null);
+  const [sendingAdminResetEmail, setSendingAdminResetEmail] = useState(false);
+  const [adminResetEmailStatus, setAdminResetEmailStatus] = useState<string | null>(null);
 
   // Orders selection & delete confirmation state
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
@@ -199,9 +207,27 @@ export function AdminPage() {
           if (!cancelled) setAuthError(error.message);
           return;
         }
-        const session = data.session;
+        let session = data.session;
         if (session?.access_token && session.user && !cancelled) {
-          await verifyAdminSession(session.access_token, session.user.id, session.user.email);
+          const { data: userCheck, error: userCheckError } = await supabase.auth.getUser(
+            session.access_token
+          );
+          if (userCheckError || !userCheck?.user) {
+            const { data: refreshed, error: refreshError } = await supabase.auth.refreshSession();
+            if (refreshError || !refreshed.session || !refreshed.user) {
+              await supabase.auth.signOut();
+              if (!cancelled) {
+                setAuthToken(null);
+                setVerifiedEmail('');
+                clearAdminSessionData();
+              }
+              return;
+            }
+            session = refreshed.session;
+          }
+          if (!cancelled && session?.access_token && session.user) {
+            await verifyAdminSession(session.access_token, session.user.id, session.user.email);
+          }
         }
       } finally {
         if (!cancelled) setAuthLoading(false);
@@ -218,6 +244,12 @@ export function AdminPage() {
         setAuthToken(null);
         setVerifiedEmail('');
         clearAdminSessionData();
+        return;
+      }
+      if (manualLoginInFlightRef.current || passwordChangeInFlightRef.current) {
+        if (event === 'TOKEN_REFRESHED' && session.access_token) {
+          setAuthToken(session.access_token);
+        }
         return;
       }
       if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session.access_token && session.user) {
@@ -314,15 +346,21 @@ export function AdminPage() {
     e.preventDefault();
     if (!supabase) return;
     setAuthError(null);
+    setAuthDiagnosticHint(null);
     const cleanEmail = normalizeAuthEmail(authEmail);
     if (!cleanEmail) {
       setAuthError(lang === 'ar' ? 'يرجى إدخال البريد الإلكتروني بشكل صحيح.' : 'Veuillez saisir une adresse e-mail valide.');
+      return;
+    }
+    if (!password) {
+      setAuthError(lang === 'ar' ? 'يرجى إدخال كلمة المرور.' : 'Veuillez saisir votre mot de passe.');
       return;
     }
     if (cleanEmail !== authEmail) {
       setAuthEmail(cleanEmail);
     }
     setAuthSubmitting(true);
+    manualLoginInFlightRef.current = true;
 
     try {
       const { data, error } = await supabase.auth.signInWithPassword({
@@ -331,21 +369,67 @@ export function AdminPage() {
       });
 
       if (error || !data.session || !data.user) {
-        const rawMsg = error?.message || '';
-        if (rawMsg.toLowerCase().includes('invalid login credentials')) {
+        const errWithMeta = error as { message?: string; status?: number; code?: string } | null;
+        const rawMsg = errWithMeta?.message || '';
+        const errCode = errWithMeta?.code || 'unknown';
+        const errStatus = errWithMeta?.status ?? null;
+        const lowerMsg = rawMsg.toLowerCase();
+
+        // Safe diagnostic log: NEVER logs password, API keys, or session tokens
+        console.warn('[DecoHouse AdminAuth]', {
+          projectHost: supabaseAuthDiagnostics.projectHost,
+          urlSource: supabaseAuthDiagnostics.urlSource,
+          keySource: supabaseAuthDiagnostics.keySource,
+          keyFormat: supabaseAuthDiagnostics.keyFormat,
+          email: cleanEmail,
+          emailNormalizedChanged: cleanEmail !== authEmail,
+          errorCode: errCode,
+          errorStatus: errStatus,
+        });
+
+        setAuthDiagnosticHint(
+          `Host: ${supabaseAuthDiagnostics.projectHost} · Key: ${supabaseAuthDiagnostics.keyFormat} (${supabaseAuthDiagnostics.keySource}) · Status: ${errStatus ?? 'N/A'} · Code: ${errCode}`
+        );
+
+        if (errCode === 'invalid_credentials' || lowerMsg.includes('invalid login credentials')) {
           setAuthError(
             lang === 'ar'
-              ? 'بيانات الدخول غير صحيحة (Invalid login credentials): تحقق من البريد الإلكتروني وكلمة المرور.'
-              : 'Identifiants invalides (Invalid login credentials) : vérifiez l’adresse e-mail et le mot de passe.'
+              ? 'بيانات الدخول غير صحيحة (Invalid login credentials): رفض خادم المصادقة في Supabase البريد الإلكتروني أو كلمة المرور. تأكد من عدم تغيير كلمة المرور مؤخراً من الإعدادات أو لوحة Supabase، ومن حالة الأحرف الكبيرة/الصغيرة.'
+              : 'Identifiants invalides (Invalid login credentials) : Supabase Auth a rejeté cette combinaison e-mail / mot de passe. Vérifiez si le mot de passe a été modifié récemment et contrôlez les majuscules/minuscules.'
+          );
+        } else if (errCode === 'email_not_confirmed' || lowerMsg.includes('email not confirmed')) {
+          setAuthError(
+            lang === 'ar'
+              ? 'البريد الإلكتروني غير مؤكد في Supabase Auth (email_not_confirmed).'
+              : 'Adresse e-mail non confirmée dans Supabase Auth (email_not_confirmed).'
+          );
+        } else if (errStatus === 401 || lowerMsg.includes('invalid api key') || lowerMsg.includes('apikey')) {
+          setAuthError(
+            lang === 'ar'
+              ? 'مفتاح Supabase العام (Publishable/Anon Key) غير مطابق لمشروع Supabase المستهدف.'
+              : 'La clé publique Supabase (Publishable/Anon Key) ne correspond pas au projet ciblé.'
+          );
+        } else if (errStatus === 429 || errCode === 'over_request_rate_limit' || lowerMsg.includes('rate limit')) {
+          setAuthError(
+            lang === 'ar'
+              ? 'تم تجاوز الحد المسموح لمحاولات الدخول مؤقتاً. انتظر قليلاً ثم أعد المحاولة.'
+              : 'Trop de tentatives de connexion. Veuillez patienter quelques instants avant de réessayer.'
+          );
+        } else if (lowerMsg.includes('failed to fetch') || lowerMsg.includes('network')) {
+          setAuthError(
+            lang === 'ar'
+              ? 'تعذر الاتصال بخادم Supabase Auth. تحقق من الاتصال أو من صحة رابط المشروع.'
+              : 'Impossible de joindre le serveur Supabase Auth. Vérifiez la connexion ou l’URL du projet.'
           );
         } else {
-          setAuthError(rawMsg || (lang === 'ar' ? 'بيانات الدخول غير صحيحة.' : 'Identifiants invalides.'));
+          setAuthError(rawMsg || (lang === 'ar' ? 'تعذر تسجيل الدخول.' : 'Échec de connexion.'));
         }
         return;
       }
 
       await verifyAdminSession(data.session.access_token, data.user.id, data.user.email);
     } finally {
+      manualLoginInFlightRef.current = false;
       setAuthSubmitting(false);
     }
   };
@@ -781,6 +865,7 @@ export function AdminPage() {
     }
 
     setChangingPassword(true);
+    passwordChangeInFlightRef.current = true;
     try {
       // 1. Re-verify current Supabase Auth user & admin role in profiles
       const { data: userRes, error: userErr } = await supabase.auth.getUser();
@@ -827,12 +912,64 @@ export function AdminPage() {
         return;
       }
 
+      if (verifyData.session?.access_token) {
+        setAuthToken(verifyData.session.access_token);
+      }
+
       setCurrentAdminPassword('');
       setNewAdminPassword('');
       setConfirmAdminPassword('');
       setPasswordChangeSuccess(t.admin.changePassword.successMsg);
     } finally {
+      passwordChangeInFlightRef.current = false;
       setChangingPassword(false);
+    }
+  };
+
+  const handleSendAdminResetEmail = async () => {
+    if (!supabase) return;
+    setSendingAdminResetEmail(true);
+    setAdminResetEmailStatus(null);
+    try {
+      const targetEmail = verifiedEmail || 'yt742628@gmail.com';
+      const { error } = await supabase.auth.resetPasswordForEmail(targetEmail, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (error) {
+        setAdminResetEmailStatus(error.message);
+        return;
+      }
+      setAdminResetEmailStatus(t.admin.resetPasswordPage.emailSentMsg);
+    } catch (err) {
+      setAdminResetEmailStatus(err instanceof Error ? err.message : 'Failed to send reset email');
+    } finally {
+      setSendingAdminResetEmail(false);
+    }
+  };
+
+  const handleForgotPassword = async () => {
+    if (!supabase) return;
+    setAuthError(null);
+    setForgotPasswordMessage(null);
+    const cleanEmail = normalizeAuthEmail(authEmail);
+    if (!cleanEmail) {
+      setAuthError(t.admin.forgotPasswordError);
+      return;
+    }
+    setSendingForgotPassword(true);
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+        redirectTo: `${window.location.origin}/reset-password`,
+      });
+      if (error) {
+        setAuthError(error.message);
+        return;
+      }
+      setForgotPasswordMessage(t.admin.forgotPasswordSuccess);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : t.admin.forgotPasswordError);
+    } finally {
+      setSendingForgotPassword(false);
     }
   };
 
@@ -939,8 +1076,16 @@ export function AdminPage() {
           </div>
 
           {authError && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm">
-              {authError}
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm space-y-2">
+              <p className="leading-relaxed">{authError}</p>
+              {authDiagnosticHint && (
+                <div
+                  dir="ltr"
+                  className="text-[11px] font-mono-num text-rose-900/80 bg-white/70 border border-rose-200/80 rounded-lg px-2.5 py-1.5 break-all"
+                >
+                  {authDiagnosticHint}
+                </div>
+              )}
             </div>
           )}
 
@@ -982,6 +1127,23 @@ export function AdminPage() {
                 </button>
               </div>
             </label>
+
+            <div className="flex items-center justify-between pt-0.5">
+              <button
+                type="button"
+                disabled={sendingForgotPassword}
+                onClick={() => void handleForgotPassword()}
+                className="text-xs font-semibold text-[#8E6345] hover:underline disabled:opacity-50 cursor-pointer"
+              >
+                {sendingForgotPassword ? t.admin.signingIn : t.admin.forgotPassword}
+              </button>
+            </div>
+
+            {forgotPasswordMessage && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm">
+                {forgotPasswordMessage}
+              </div>
+            )}
 
             <button
               type="submit"
@@ -2158,6 +2320,20 @@ export function AdminPage() {
                 {changingPassword ? t.admin.changePassword.submittingBtn : t.admin.changePassword.submitBtn}
               </span>
             </button>
+
+            <div className="pt-3 border-t border-[#EFE6DA] space-y-1.5">
+              <button
+                type="button"
+                disabled={sendingAdminResetEmail}
+                onClick={() => void handleSendAdminResetEmail()}
+                className="text-xs font-semibold text-[#8E6345] hover:underline disabled:opacity-50 cursor-pointer"
+              >
+                {sendingAdminResetEmail ? t.admin.changePassword.submittingBtn : t.admin.resetPasswordPage.requestEmailBtn}
+              </button>
+              {adminResetEmailStatus && (
+                <div className="text-xs text-emerald-700 font-medium">{adminResetEmailStatus}</div>
+              )}
+            </div>
           </form>
 
           {/* WhatsApp Business Cloud API Status & Logs */}

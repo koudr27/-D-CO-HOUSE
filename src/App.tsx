@@ -14,6 +14,7 @@ import { CheckoutPage } from './pages/CheckoutPage';
 import { ContactPage } from './pages/ContactPage';
 import { LegalPage } from './pages/LegalPage';
 import { AdminPage } from './pages/AdminPage';
+import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { PageTransition } from './components/MotionPrimitives';
 
 function RouteMetadataSync() {
@@ -59,6 +60,8 @@ function RouteMetadataSync() {
       title = `${t.legal.termsTitle} | Deco House`;
     } else if (cleanPath === '/admin') {
       title = `${t.admin.title} | Deco House`;
+    } else if (cleanPath === '/reset-password') {
+      title = `${t.admin.resetPasswordPage?.title || 'إعادة تعيين كلمة المرور'} | Deco House`;
     }
 
     document.title = title;
@@ -96,6 +99,8 @@ function AppRouter() {
     page = <LegalPage type="terms" />;
   } else if (cleanPath === '/admin') {
     page = <AdminPage />;
+  } else if (cleanPath === '/reset-password') {
+    page = <ResetPasswordPage />;
   }
 
   return (

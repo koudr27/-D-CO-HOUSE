@@ -17,7 +17,9 @@ const SUPABASE_URL = (
   process.env.SUPABASE_URL ||
   process.env.VITE_SUPABASE_URL ||
   'https://kgtkzaiygqcjoupvdvdx.supabase.co'
-).trim();
+)
+  .trim()
+  .replace(/\/+$/, '');
 
 const SUPABASE_PUBLIC_KEY = (
   process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
@@ -243,6 +245,13 @@ async function startServer() {
       ok: true,
       supabaseUrl: SUPABASE_URL,
       supabaseConfigured: Boolean(SUPABASE_URL && SUPABASE_PUBLIC_KEY),
+      supabaseKeyFormat: !SUPABASE_PUBLIC_KEY
+        ? 'missing'
+        : SUPABASE_PUBLIC_KEY.startsWith('sb_publishable_')
+        ? 'publishable'
+        : SUPABASE_PUBLIC_KEY.startsWith('eyJ')
+        ? 'jwt_anon'
+        : 'other',
       serviceRoleConfigured: Boolean(SUPABASE_SERVICE_ROLE_KEY),
       whatsappConfigured: Boolean(process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_NUMBER_ID),
     });
