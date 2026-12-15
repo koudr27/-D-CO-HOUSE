@@ -86,24 +86,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const loadFromDirectSupabase = useCallback(async (): Promise<boolean> => {
     if (!isSupabaseClientConfigured || !supabase) return false;
-    const [catsRes, prodsRes, ratesRes, settingsRes] = await Promise.all([
-      supabase.from('categories').select('*').eq('is_active', true).order('sort_order', { ascending: true }),
-      supabase.from('products').select('*').eq('is_published', true).order('created_at', { ascending: false }),
-      supabase.from('delivery_rates').select('*').eq('is_active', true).order('wilaya_code', { ascending: true }),
-      supabase.from('store_settings').select('*').eq('id', 1).maybeSingle(),
-    ]);
+    try {
+      const [catsRes, prodsRes, ratesRes, settingsRes] = await Promise.all([
+        supabase.from('categories').select('*').eq('is_active', true).order('sort_order', { ascending: true }),
+        supabase.from('products').select('*').eq('is_published', true).order('created_at', { ascending: false }),
+        supabase.from('delivery_rates').select('*').eq('is_active', true).order('wilaya_code', { ascending: true }),
+        supabase.from('store_settings').select('*').eq('id', 1).maybeSingle(),
+      ]);
 
-    if (catsRes.error || prodsRes.error || ratesRes.error) {
-      setDataSource('error');
+      if (catsRes.error || prodsRes.error || ratesRes.error) {
+        return false;
+      }
+
+      if (catsRes.data && catsRes.data.length > 0) setCategories(catsRes.data);
+      if (prodsRes.data && prodsRes.data.length > 0) setProducts(prodsRes.data);
+      if (ratesRes.data && ratesRes.data.length > 0) setDeliveryRates(ratesRes.data);
+      if (settingsRes.data) setSettings(settingsRes.data);
+      setDataSource('supabase');
+      return true;
+    } catch {
       return false;
     }
-
-    if (catsRes.data && catsRes.data.length > 0) setCategories(catsRes.data);
-    if (prodsRes.data && prodsRes.data.length > 0) setProducts(prodsRes.data);
-    if (ratesRes.data && ratesRes.data.length > 0) setDeliveryRates(ratesRes.data);
-    if (settingsRes.data) setSettings(settingsRes.data);
-    setDataSource('supabase');
-    return true;
   }, []);
 
   const refreshStore = useCallback(async () => {
@@ -114,9 +117,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
         if (data.source === 'supabase') {
-          if (Array.isArray(data.categories)) setCategories(data.categories);
-          if (Array.isArray(data.products)) setProducts(data.products);
-          if (Array.isArray(data.deliveryRates)) setDeliveryRates(data.deliveryRates);
+          if (Array.isArray(data.categories) && data.categories.length > 0) setCategories(data.categories);
+          if (Array.isArray(data.products) && data.products.length > 0) setProducts(data.products);
+          if (Array.isArray(data.deliveryRates) && data.deliveryRates.length > 0) setDeliveryRates(data.deliveryRates);
           if (data.settings) setSettings(data.settings);
           setDataSource('supabase');
           return;
@@ -124,21 +127,10 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       }
 
       if (isSupabaseClientConfigured && supabase) {
-        const ok = await loadFromDirectSupabase();
-        if (ok) return;
-      }
-
-      if (res.status === 503) {
-        setDataSource('unconfigured');
-      } else {
-        setDataSource(isSupabaseClientConfigured ? 'error' : 'unconfigured');
+        await loadFromDirectSupabase();
       }
     } catch {
-      if (isSupabaseClientConfigured && supabase) {
-        await loadFromDirectSupabase();
-      } else {
-        setDataSource('unconfigured');
-      }
+      // Keep initial seed data on static hosting failure so store is never blank
     } finally {
       setLoading(false);
     }
