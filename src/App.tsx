@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { MotionConfig } from 'motion/react';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { StoreProvider, useStore } from './context/StoreContext';
 import { Header } from './components/Header';
@@ -13,6 +14,7 @@ import { CheckoutPage } from './pages/CheckoutPage';
 import { ContactPage } from './pages/ContactPage';
 import { LegalPage } from './pages/LegalPage';
 import { AdminPage } from './pages/AdminPage';
+import { PageTransition } from './components/MotionPrimitives';
 
 function RouteMetadataSync() {
   const { lang, t } = useLanguage();
@@ -100,7 +102,9 @@ function AppRouter() {
     <div className="min-h-screen flex flex-col bg-[#FAF6F0] text-[#1C1714]">
       <RouteMetadataSync />
       <Header />
-      <main className="flex-1">{page}</main>
+      <main className="flex-1">
+        <PageTransition routeKey={cleanPath}>{page}</PageTransition>
+      </main>
       <Footer />
       <CartDrawer />
       <FloatingContactButton />
@@ -110,10 +114,12 @@ function AppRouter() {
 
 export default function App() {
   return (
-    <LanguageProvider>
-      <StoreProvider>
-        <AppRouter />
-      </StoreProvider>
-    </LanguageProvider>
+    <MotionConfig reducedMotion="never">
+      <LanguageProvider>
+        <StoreProvider>
+          <AppRouter />
+        </StoreProvider>
+      </LanguageProvider>
+    </MotionConfig>
   );
 }

@@ -122,7 +122,7 @@ export function CheckoutPage() {
       });
 
       const contentType = res.headers.get('content-type') || '';
-      if (res.status === 404 || !contentType.includes('application/json')) {
+      if (res.status === 404 || res.status === 405 || !contentType.includes('application/json')) {
         if (isSupabaseClientConfigured && supabase) {
           const digits = payload.phone.replace(/[^0-9]/g, '');
           const cleanPhone = digits.startsWith('213') ? '0' + digits.slice(3) : digits;

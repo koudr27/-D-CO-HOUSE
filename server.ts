@@ -74,6 +74,20 @@ function isValidAlgerianPhone(raw: string): boolean {
   return /^0[567][0-9]{8}$/.test(normalized) || /^0[234][0-9]{7}$/.test(normalized);
 }
 
+function isSafeImageUrl(raw: string): boolean {
+  const value = String(raw || '').trim();
+  if (!value) return false;
+  if (value.startsWith('/') && !value.startsWith('//')) {
+    return !/[\r\n\0]/.test(value);
+  }
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 async function requireAdmin(req: AdminRequest, res: Response, next: NextFunction): Promise<void> {
   if (!SUPABASE_URL || !SUPABASE_PUBLIC_KEY) {
     res.status(503).json({
@@ -249,6 +263,12 @@ async function startServer() {
         'supabase',
         'migrations',
         '003_fix_create_order_atomic.sql'
+      ),
+      '004_admin_delete_orders.sql': path.resolve(
+        process.cwd(),
+        'supabase',
+        'migrations',
+        '004_admin_delete_orders.sql'
       ),
       'seed.sql': path.resolve(process.cwd(), 'supabase', 'seed.sql'),
       'deco_house_setup.sql': path.resolve(process.cwd(), 'supabase', 'deco_house_setup.sql'),
@@ -534,8 +554,14 @@ async function startServer() {
       is_featured: Boolean(b.is_featured),
     };
 
-    if (!product.name_ar || !product.name_fr || !Number.isFinite(product.price) || product.price < 0 || !product.image_url) {
-      res.status(400).json({ error: 'Required product fields missing' });
+    if (
+      !product.name_ar ||
+      !product.name_fr ||
+      !Number.isFinite(product.price) ||
+      product.price < 0 ||
+      !isSafeImageUrl(product.image_url)
+    ) {
+      res.status(400).json({ error: 'Invalid or missing required product fields' });
       return;
     }
 
@@ -550,6 +576,13 @@ async function startServer() {
   app.put('/api/admin/products/:id', requireAdmin, async (req: AdminRequest, res) => {
     const id = req.params.id;
     const b = req.body || {};
+    const price = Number(b.price);
+    const stock = Number(b.stock_quantity);
+    const imageUrl = String(b.image_url || '').trim();
+    if (!Number.isFinite(price) || price < 0 || !Number.isFinite(stock) || stock < 0 || !isSafeImageUrl(imageUrl)) {
+      res.status(400).json({ error: 'Invalid product price, stock, or image_url' });
+      return;
+    }
     const patch = {
       category_id: b.category_id,
       slug: b.slug,
@@ -557,10 +590,10 @@ async function startServer() {
       name_fr: b.name_fr,
       description_ar: b.description_ar,
       description_fr: b.description_fr,
-      price: Number(b.price),
+      price,
       is_demo_price: Boolean(b.is_demo_price),
-      stock_quantity: Math.max(0, Math.floor(Number(b.stock_quantity))),
-      image_url: b.image_url,
+      stock_quantity: Math.max(0, Math.floor(stock)),
+      image_url: imageUrl,
       is_published: Boolean(b.is_published),
       is_featured: Boolean(b.is_featured),
     };
@@ -601,8 +634,8 @@ async function startServer() {
       sort_order: Number(b.sort_order || 10),
       is_active: b.is_active !== false,
     };
-    if (!category.name_ar || !category.name_fr) {
-      res.status(400).json({ error: 'Arabic and French category names are required' });
+    if (!category.name_ar || !category.name_fr || (category.image_url && !isSafeImageUrl(category.image_url))) {
+      res.status(400).json({ error: 'Valid Arabic/French category names and safe image URL are required' });
       return;
     }
     const { data, error } = await req.supabaseClient!.from('categories').insert(category).select().single();
@@ -615,13 +648,18 @@ async function startServer() {
 
   app.put('/api/admin/categories/:id', requireAdmin, async (req: AdminRequest, res) => {
     const b = req.body || {};
+    const cleanImg = b.image_url !== undefined ? String(b.image_url || '').trim() : undefined;
+    if (cleanImg && !isSafeImageUrl(cleanImg)) {
+      res.status(400).json({ error: 'Invalid category image URL' });
+      return;
+    }
     const patch = {
       slug: b.slug,
       name_ar: b.name_ar,
       name_fr: b.name_fr,
       description_ar: b.description_ar,
       description_fr: b.description_fr,
-      image_url: b.image_url,
+      image_url: cleanImg,
       sort_order: b.sort_order,
       is_active: b.is_active,
     };
@@ -669,12 +707,93 @@ async function startServer() {
     res.json(data);
   });
 
+  // Admin: Single Order Delete (cascade cleans order_items + notification_logs)
+  app.delete('/api/admin/orders/:id', requireAdmin, async (req: AdminRequest, res) => {
+    const orderId = String(req.params.id || '').trim();
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!uuidRegex.test(orderId)) {
+      res.status(400).json({ error: 'Invalid order ID' });
+      return;
+    }
+
+    const db = req.supabaseClient!;
+    const { data, error } = await db
+      .from('orders')
+      .delete()
+      .eq('id', orderId)
+      .select('id, order_number');
+
+    if (error) {
+      res.status(400).json({ error: error.message, code: error.code });
+      return;
+    }
+
+    if (!data || data.length === 0) {
+      res.status(404).json({ error: 'Order not found or delete not permitted' });
+      return;
+    }
+
+    res.json({ deleted: true, deletedIds: data.map((r) => r.id), deletedCount: data.length });
+  });
+
+  // Admin: Bulk Order Delete
+  app.post('/api/admin/orders/bulk-delete', requireAdmin, async (req: AdminRequest, res) => {
+    const rawIds = Array.isArray(req.body?.orderIds) ? req.body.orderIds : [];
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const orderIds = Array.from(
+      new Set(
+        rawIds
+          .map((id: unknown) => String(id || '').trim())
+          .filter((id: string) => uuidRegex.test(id))
+      )
+    );
+
+    if (orderIds.length === 0 || orderIds.length !== rawIds.length) {
+      res.status(400).json({ error: 'Valid non-empty orderIds array is required' });
+      return;
+    }
+
+    const db = req.supabaseClient!;
+    const { data, error } = await db
+      .from('orders')
+      .delete()
+      .in('id', orderIds)
+      .select('id, order_number');
+
+    if (error) {
+      res.status(400).json({ error: error.message, code: error.code });
+      return;
+    }
+
+    if (!data || data.length === 0) {
+      res.status(404).json({ error: 'No matching orders found or delete not permitted' });
+      return;
+    }
+
+    res.json({
+      deleted: true,
+      deletedIds: data.map((r) => r.id),
+      deletedCount: data.length,
+    });
+  });
+
   // Admin: Delivery Rate Update
   app.put('/api/admin/delivery-rates/:wilayaCode', requireAdmin, async (req: AdminRequest, res) => {
     const wilayaCode = Number(req.params.wilayaCode);
+    if (!Number.isInteger(wilayaCode) || wilayaCode < 1 || wilayaCode > 58) {
+      res.status(400).json({ error: 'Invalid wilaya code' });
+      return;
+    }
     const b = req.body || {};
     const homePrice = b.home_price === null || b.home_price === '' ? null : Number(b.home_price);
     const officePrice = b.office_price === null || b.office_price === '' ? null : Number(b.office_price);
+    if (
+      (homePrice !== null && (!Number.isFinite(homePrice) || homePrice < 0)) ||
+      (officePrice !== null && (!Number.isFinite(officePrice) || officePrice < 0))
+    ) {
+      res.status(400).json({ error: 'Invalid delivery price' });
+      return;
+    }
     const isActive = Boolean(b.is_active);
     const needsReview = Boolean(b.needs_review);
     const reviewNote = b.review_note === undefined ? null : b.review_note;
@@ -701,13 +820,28 @@ async function startServer() {
   // Admin: Store Settings Update
   app.put('/api/admin/settings', requireAdmin, async (req: AdminRequest, res) => {
     const b = req.body || {};
+    const instagramUrl = String(b.instagram_url || '').trim();
+    const facebookUrl = String(b.facebook_url || '').trim();
+    const tiktokUrl = String(b.tiktok_url || '').trim();
+    for (const url of [instagramUrl, facebookUrl, tiktokUrl].filter(Boolean)) {
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          res.status(400).json({ error: 'Social URLs must use http:// or https://' });
+          return;
+        }
+      } catch {
+        res.status(400).json({ error: 'Invalid social URL format' });
+        return;
+      }
+    }
     const patch = {
       store_name: String(b.store_name || 'Deco House').trim(),
       phone: String(b.phone || '').trim(),
       whatsapp_number: String(b.whatsapp_number || '').trim(),
-      instagram_url: String(b.instagram_url || '').trim(),
-      facebook_url: String(b.facebook_url || '').trim(),
-      tiktok_url: String(b.tiktok_url || '').trim(),
+      instagram_url: instagramUrl,
+      facebook_url: facebookUrl,
+      tiktok_url: tiktokUrl,
       support_email: String(b.support_email || '').trim(),
     };
 

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Instagram, MessageCircle, Phone, X } from 'lucide-react';
-import { motion, useReducedMotion } from 'motion/react';
+import { motion } from 'motion/react';
 import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
+import { safeExternalUrl } from '../utils/safeUrl';
 
 export function FloatingContactButton() {
   const { lang, t, dir } = useLanguage();
@@ -10,12 +11,11 @@ export function FloatingContactButton() {
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
-  const prefersReducedMotion = useReducedMotion();
 
   const rawPhone = (settings.whatsapp_number || '+213660131093').trim();
   const waDigits = rawPhone.replace(/[^0-9]/g, '') || '213660131093';
   const telHref = `tel:${rawPhone.startsWith('+') ? rawPhone : `+${waDigits}`}`;
-  const igHref = settings.instagram_url || 'https://www.instagram.com/deco_house_16/';
+  const igHref = safeExternalUrl(settings.instagram_url, 'https://www.instagram.com/deco_house_16/');
 
   const toggleMenu = () => {
     setOpen((prev) => {
@@ -68,16 +68,10 @@ export function FloatingContactButton() {
           role="menu"
           aria-hidden={!open}
           aria-label={t.contact.floatingLabel}
-          initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94 }}
-          animate={
-            open
-              ? { opacity: 1, scale: 1 }
-              : prefersReducedMotion
-              ? { opacity: 0 }
-              : { opacity: 0, scale: 0.94 }
-          }
+          initial={{ opacity: 0, scale: 0.94 }}
+          animate={open ? { opacity: 1, scale: 1 } : { opacity: 0, scale: 0.94 }}
           transition={{
-            duration: prefersReducedMotion ? 0.1 : 0.18,
+            duration: 0.18,
             ease: [0.16, 1, 0.3, 1],
           }}
           onAnimationComplete={() => {

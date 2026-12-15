@@ -1,6 +1,7 @@
 import { Instagram, MessageCircle, Phone } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
+import { safeExternalUrl } from '../utils/safeUrl';
 
 export function ContactPage() {
   const { t } = useLanguage();
@@ -64,7 +65,7 @@ export function ContactPage() {
             </p>
           </div>
           <a
-            href={settings.instagram_url || 'https://www.instagram.com/deco_house_16/'}
+            href={safeExternalUrl(settings.instagram_url, 'https://www.instagram.com/deco_house_16/')}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex h-10 px-5 rounded-full bg-[#15120F] hover:bg-[#2A241E] text-white text-sm font-semibold items-center transition-colors"

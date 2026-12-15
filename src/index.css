@@ -49,8 +49,9 @@
   .text-balance {
     text-wrap: balance;
   }
+}
 
-  @keyframes categoryProductsReveal {
+@keyframes categoryProductsReveal {
     from {
       opacity: 0;
       transform: translateY(10px);
@@ -65,17 +66,88 @@
     animation: categoryProductsReveal 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
+  @keyframes heroKenBurns {
+    0% {
+      transform: scale(1) translate3d(0, 0, 0);
+    }
+    100% {
+      transform: scale(1.08) translate3d(-1.2%, -0.8%, 0);
+    }
+  }
+
+  .hero-ken-burns {
+    animation: heroKenBurns 7.5s cubic-bezier(0.25, 0.1, 0.25, 1) forwards;
+    will-change: transform;
+  }
+
+  @keyframes ambientGoldDrift {
+    0%, 100% {
+      opacity: 0.22;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    50% {
+      opacity: 0.38;
+      transform: translate3d(-2%, 1.5%, 0) scale(1.06);
+    }
+  }
+
+  .ambient-gold-glow {
+    animation: ambientGoldDrift 9s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  @keyframes reelProgressFill {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+
+  .ambient-reel-bar {
+    transform-origin: left center;
+    animation: reelProgressFill 6.5s linear forwards;
+  }
+
+  [dir="rtl"] .ambient-reel-bar {
+    transform-origin: right center;
+  }
+
+  .card-sheen {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .card-sheen::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      115deg,
+      transparent 28%,
+      rgba(255, 248, 238, 0.18) 48%,
+      rgba(255, 255, 255, 0.34) 52%,
+      rgba(255, 248, 238, 0.18) 56%,
+      transparent 74%
+    );
+    transform: translateX(-140%);
+    transition: transform 720ms cubic-bezier(0.22, 1, 0.36, 1);
+    z-index: 2;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .card-sheen:hover::after {
+      transform: translateX(140%);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     html {
       scroll-behavior: auto;
     }
-    *, *::before, *::after {
-      animation-duration: 0.01ms !important;
-      animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
-    }
   }
-}
 
 /* Luxury CTA button animations (GPU-composited shimmer + lift + tap feedback) */
 .btn-cta-shimmer,
@@ -168,20 +240,55 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .btn-cta-shimmer::after,
-  .btn-cta-secondary::after {
-    display: none;
+/* Hero main headline: staggered 2-line entrance + continuous floating */
+@keyframes heroHeadlineEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
   }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
 
-  .btn-cta-shimmer:hover,
-  .btn-cta-secondary:hover,
-  .btn-cta-shimmer:active,
-  .btn-cta-secondary:active,
-  .btn-cta-shimmer:hover .cta-icon,
-  .btn-cta-secondary:hover .cta-icon {
-    transform: none !important;
+@keyframes heroHeadlineFloat {
+  0% {
+    transform: translate3d(0, 0, 0);
   }
+  100% {
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+.hero-headline-float {
+  text-shadow: 0 2px 12px rgba(21, 18, 15, 0.32);
+  animation-name: heroHeadlineFloat;
+  animation-duration: 5s;
+  animation-timing-function: ease-in-out;
+  animation-delay: 1.5s;
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+  animation-fill-mode: both;
+  will-change: transform;
+}
+
+.hero-headline-line {
+  display: block;
+  animation-name: heroHeadlineEnter;
+  animation-duration: 1.3s;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+  will-change: opacity, transform;
+}
+
+.hero-headline-line-1 {
+  animation-delay: 0.12s;
+}
+
+.hero-headline-line-2 {
+  animation-delay: 0.34s;
 }
 
 /* Custom subtle warm scrollbar */

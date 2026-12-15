@@ -16,7 +16,9 @@ function getSupabasePublicKey(env: Env): string {
 
 function corsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get('Origin') || '';
-  const allowed = env.ALLOWED_ORIGIN ? env.ALLOWED_ORIGIN.split(',').map((s) => s.trim()) : [];
+  const allowed = env.ALLOWED_ORIGIN
+    ? env.ALLOWED_ORIGIN.split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
   const allowOrigin = allowed.length === 0 || allowed.includes(origin) ? origin || '*' : allowed[0];
   return {
     'Access-Control-Allow-Origin': allowOrigin,
@@ -35,6 +37,11 @@ function jsonResponse(body: unknown, status = 200, extraHeaders: Record<string, 
 function normalizePhone(raw: string): string {
   const digits = String(raw || '').replace(/[^0-9]/g, '');
   return digits.startsWith('213') ? '0' + digits.slice(3) : digits;
+}
+
+function isValidAlgerianPhone(raw: string): boolean {
+  const normalized = normalizePhone(raw);
+  return /^0[567][0-9]{8}$/.test(normalized) || /^0[234][0-9]{7}$/.test(normalized);
 }
 
 async function sendWhatsAppNotification(
@@ -139,8 +146,28 @@ export default {
       };
 
       const cleanPhone = normalizePhone(body.phone || '');
-      if (!body.firstName?.trim() || !body.lastName?.trim() || cleanPhone.length < 9 || !body.commune?.trim()) {
+      const wilayaCode = Number(body.wilayaCode);
+      const deliveryMethod = body.deliveryMethod;
+      const address = (body.address || '').trim();
+      const items = Array.isArray(body.items) ? body.items : [];
+
+      if (!body.firstName?.trim() || !body.lastName?.trim() || !body.commune?.trim()) {
         return jsonResponse({ error: 'Missing required customer fields' }, 400, cors);
+      }
+      if (!isValidAlgerianPhone(cleanPhone)) {
+        return jsonResponse({ error: 'Valid Algerian phone number is required' }, 400, cors);
+      }
+      if (!Number.isInteger(wilayaCode) || wilayaCode < 1 || wilayaCode > 58) {
+        return jsonResponse({ error: 'Valid wilaya selection is required' }, 400, cors);
+      }
+      if (deliveryMethod !== 'home' && deliveryMethod !== 'office') {
+        return jsonResponse({ error: 'Invalid delivery method' }, 400, cors);
+      }
+      if (deliveryMethod === 'home' && address.length < 3) {
+        return jsonResponse({ error: 'Delivery address is required for home delivery' }, 400, cors);
+      }
+      if (items.length === 0) {
+        return jsonResponse({ error: 'Cart cannot be empty' }, 400, cors);
       }
 
       // 1. Atomic order creation inside Supabase PostgreSQL

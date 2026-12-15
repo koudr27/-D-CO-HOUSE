@@ -3,6 +3,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
 import { BRAND_ASSETS } from '../data/seedData';
 import { SafeImage } from './SafeImage';
+import { safeExternalUrl } from '../utils/safeUrl';
 
 export function Footer() {
   const { t } = useLanguage();
@@ -26,7 +27,7 @@ export function Footer() {
           </div>
           <div className="flex items-center gap-3 pt-2">
             <a
-              href={settings.instagram_url || 'https://www.instagram.com/deco_house_16/'}
+              href={safeExternalUrl(settings.instagram_url, 'https://www.instagram.com/deco_house_16/')}
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Instagram"

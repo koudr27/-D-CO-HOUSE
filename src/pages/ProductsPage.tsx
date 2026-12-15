@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { RotateCcw, Search } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
 import { ProductCard } from '../components/ProductCard';
+import { LUXURY_EASE } from '../components/MotionPrimitives';
 import { scheduleSmoothScrollToElement } from '../utils/smoothScroll';
 
 interface ProductsPageProps {
@@ -201,32 +203,40 @@ export function ProductsPage({ categorySlug }: ProductsPageProps) {
           </div>
         </div>
 
-        <div key={activeCategory?.id || 'all'} className="category-products-enter">
-          {filtered.length === 0 ? (
-            <div className="bg-white border border-[#E6DDD0] rounded-2xl p-12 text-center space-y-3">
-              <p className="text-[#6B5E53]">{t.product.noProducts}</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setSearch('');
-                  setAvailability('all');
-                  setMaxPrice('');
-                  setSortBy('default');
-                  navigate('/products');
-                }}
-                className="px-5 py-2 rounded-full bg-[#8E6345] text-white text-sm font-semibold cursor-pointer"
-              >
-                {t.filters.reset}
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-              {filtered.map((product) => (
-                <ProductCard key={product.id} product={product} />
-              ))}
-            </div>
-          )}
-        </div>
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={activeCategory?.id || 'all'}
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.24, ease: LUXURY_EASE }}
+          >
+            {filtered.length === 0 ? (
+              <div className="bg-white border border-[#E6DDD0] rounded-2xl p-12 text-center space-y-3">
+                <p className="text-[#6B5E53]">{t.product.noProducts}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch('');
+                    setAvailability('all');
+                    setMaxPrice('');
+                    setSortBy('default');
+                    navigate('/products');
+                  }}
+                  className="px-5 py-2 rounded-full bg-[#8E6345] text-white text-sm font-semibold cursor-pointer"
+                >
+                  {t.filters.reset}
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                {filtered.map((product) => (
+                  <ProductCard key={product.id} product={product} />
+                ))}
+              </div>
+            )}
+          </motion.div>
+        </AnimatePresence>
       </section>
     </div>
   );

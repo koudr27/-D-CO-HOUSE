@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ImageOff } from 'lucide-react';
+import { safeImageSrc } from '../utils/safeUrl';
 
 interface SafeImageProps {
   src: string;
@@ -10,8 +11,9 @@ interface SafeImageProps {
 
 export function SafeImage({ src, alt, className = '', eager = false }: SafeImageProps) {
   const [failed, setFailed] = useState(false);
+  const safeSrc = safeImageSrc(src);
 
-  if (failed || !src) {
+  if (failed || !safeSrc) {
     return (
       <div
         className={`flex flex-col items-center justify-center bg-[#EFE6DA] text-[#8E6345] p-4 text-center ${className}`}
@@ -26,7 +28,7 @@ export function SafeImage({ src, alt, className = '', eager = false }: SafeImage
 
   return (
     <img
-      src={src}
+      src={safeSrc}
       alt={alt}
       loading={eager ? 'eager' : 'lazy'}
       referrerPolicy="no-referrer"

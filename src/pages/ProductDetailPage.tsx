@@ -1,10 +1,12 @@
 import { useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Minus, Plus, ShoppingBag, Truck } from 'lucide-react';
+import { motion } from 'motion/react';
 import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
 import { formatCurrency } from '../i18n/translations';
 import { ProductCard } from '../components/ProductCard';
 import { SafeImage } from '../components/SafeImage';
+import { LUXURY_EASE, StaggerGrid, StaggerItem } from '../components/MotionPrimitives';
 
 export function ProductDetailPage({ slug }: { slug: string }) {
   const { lang, dir, t } = useLanguage();
@@ -63,11 +65,26 @@ export function ProductDetailPage({ slug }: { slug: string }) {
       </button>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 lg:gap-12 items-start">
-        <div className="bg-white border border-[#E6DDD0] rounded-2xl overflow-hidden aspect-[4/3]">
-          <SafeImage src={product.image_url} alt={name} className="w-full h-full object-cover" eager />
-        </div>
+        <motion.div
+          initial={{ opacity: 0, scale: 0.98 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.45, ease: LUXURY_EASE }}
+          className="group bg-white border border-[#E6DDD0] rounded-2xl overflow-hidden aspect-[4/3] card-sheen"
+        >
+          <SafeImage
+            src={product.image_url}
+            alt={name}
+            className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-105"
+            eager
+          />
+        </motion.div>
 
-        <div className="bg-white border border-[#E6DDD0] rounded-2xl p-6 sm:p-8 space-y-6">
+        <motion.div
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, delay: 0.08, ease: LUXURY_EASE }}
+          className="bg-white border border-[#E6DDD0] rounded-2xl p-6 sm:p-8 space-y-6"
+        >
           <div className="space-y-2">
             {catName && (
               <button
@@ -132,21 +149,23 @@ export function ProductDetailPage({ slug }: { slug: string }) {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.97 }}
                   onClick={handleAddToCart}
                   className="h-12 rounded-full border-2 border-[#8E6345] text-[#8E6345] hover:bg-[#FAF6F0] font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   {added ? <Check className="w-4 h-4" /> : <ShoppingBag className="w-4 h-4" />}
                   <span>{added ? t.product.addedToCart : t.product.addToCart}</span>
-                </button>
-                <button
+                </motion.button>
+                <motion.button
                   type="button"
+                  whileTap={{ scale: 0.97 }}
                   onClick={handleBuyNow}
-                  className="h-12 rounded-full bg-[#8E6345] hover:bg-[#7A5339] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="btn-cta-shimmer h-12 rounded-full bg-[#8E6345] hover:bg-[#7A5339] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <span>{t.product.buyNow}</span>
-                </button>
+                </motion.button>
               </div>
             </div>
           )}
@@ -155,7 +174,7 @@ export function ProductDetailPage({ slug }: { slug: string }) {
             <Truck className="w-4 h-4 text-[#8E6345] shrink-0" />
             <span>{t.checkout.subtitle}</span>
           </div>
-        </div>
+        </motion.div>
       </div>
 
       {related.length > 0 && (
@@ -163,11 +182,13 @@ export function ProductDetailPage({ slug }: { slug: string }) {
           <h2 className="font-display text-xl sm:text-2xl font-bold text-[#1C1714]">
             {t.product.relatedTitle}
           </h2>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
+          <StaggerGrid className="grid grid-cols-1 sm:grid-cols-3 gap-5">
             {related.map((item) => (
-              <ProductCard key={item.id} product={item} />
+              <StaggerItem key={item.id}>
+                <ProductCard product={item} />
+              </StaggerItem>
             ))}
-          </div>
+          </StaggerGrid>
         </section>
       )}
     </div>

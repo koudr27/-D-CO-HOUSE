@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -21,6 +21,7 @@ import {
   Trash2,
   Truck,
   Upload,
+  X,
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
@@ -40,9 +41,13 @@ import type {
   StoreSettings,
 } from '../types/store';
 import { SafeImage } from '../components/SafeImage';
+import { isSafeHttpUrl, isSafeImageUrl } from '../utils/safeUrl';
 
 type AdminTab = 'dashboard' | 'products' | 'categories' | 'orders' | 'delivery' | 'settings';
-type AuthView = 'login' | 'forgot' | 'recovery';
+
+function normalizeAuthEmail(raw: string): string {
+  return raw.replace(/[\u200B-\u200F\u202A-\u202E\uFEFF\s]/g, '').toLowerCase();
+}
 
 export function AdminPage() {
   const { lang, t } = useLanguage();
@@ -52,12 +57,10 @@ export function AdminPage() {
   const [verifiedEmail, setVerifiedEmail] = useState<string>('');
   const [authEmail, setAuthEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [authView, setAuthView] = useState<AuthView>('login');
+  const [showLoginPw, setShowLoginPw] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [authSubmitting, setAuthSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [authInfo, setAuthInfo] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [loadingData, setLoadingData] = useState(false);
@@ -99,6 +102,16 @@ export function AdminPage() {
   const [passwordChangeError, setPasswordChangeError] = useState<string | null>(null);
   const [passwordChangeSuccess, setPasswordChangeSuccess] = useState<string | null>(null);
 
+  // Orders selection & delete confirmation state
+  const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
+  const [deleteConfirmState, setDeleteConfirmState] = useState<
+    | { mode: 'single'; order: Order }
+    | { mode: 'bulk'; orders: Order[] }
+    | null
+  >(null);
+  const [deletingOrders, setDeletingOrders] = useState(false);
+  const selectAllOrdersRef = useRef<HTMLInputElement | null>(null);
+
   const flashStatus = useCallback((msg: string) => {
     setErrorMessage(null);
     setStatusMessage(msg);
@@ -108,6 +121,29 @@ export function AdminPage() {
   const flashError = useCallback((msg: string) => {
     setStatusMessage(null);
     setErrorMessage(msg);
+  }, []);
+
+  const clearAdminSessionData = useCallback(() => {
+    setCategories([]);
+    setProducts([]);
+    setDeliveryRates([]);
+    setOrders([]);
+    setSettingsForm(null);
+    setNotificationLogs([]);
+    setEditingProduct(null);
+    setEditingCategory(null);
+    setRateDrafts({});
+    setStockDrafts({});
+    setCurrentAdminPassword('');
+    setNewAdminPassword('');
+    setConfirmAdminPassword('');
+    setPasswordChangeError(null);
+    setPasswordChangeSuccess(null);
+    setSelectedOrderIds([]);
+    setDeleteConfirmState(null);
+    setDeletingOrders(false);
+    setStatusMessage(null);
+    setErrorMessage(null);
   }, []);
 
   const verifyAdminSession = useCallback(
@@ -123,6 +159,8 @@ export function AdminPage() {
       if (profileError) {
         await supabase.auth.signOut();
         setAuthToken(null);
+        setVerifiedEmail('');
+        clearAdminSessionData();
         setAuthError(profileError.message);
         return false;
       }
@@ -130,6 +168,8 @@ export function AdminPage() {
       if (!profile || profile.role !== 'admin') {
         await supabase.auth.signOut();
         setAuthToken(null);
+        setVerifiedEmail('');
+        clearAdminSessionData();
         setAuthError(t.admin.unauthorizedRole);
         return false;
       }
@@ -139,10 +179,10 @@ export function AdminPage() {
       setAuthError(null);
       return true;
     },
-    [t.admin.unauthorizedRole]
+    [clearAdminSessionData, t.admin.unauthorizedRole]
   );
 
-  // Initialize Supabase Auth session + recovery listener (no fake/demo auth)
+  // Initialize Supabase Auth session listener (no fake/demo auth)
   useEffect(() => {
     if (!isSupabaseClientConfigured || !supabase) {
       setAuthLoading(false);
@@ -150,11 +190,6 @@ export function AdminPage() {
     }
 
     let cancelled = false;
-
-    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    if (hashParams.get('type') === 'recovery') {
-      setAuthView('recovery');
-    }
 
     async function initSession() {
       if (!supabase) return;
@@ -165,10 +200,8 @@ export function AdminPage() {
           return;
         }
         const session = data.session;
-        if (session?.access_token && session.user) {
-          if (!cancelled && hashParams.get('type') !== 'recovery') {
-            await verifyAdminSession(session.access_token, session.user.id, session.user.email);
-          }
+        if (session?.access_token && session.user && !cancelled) {
+          await verifyAdminSession(session.access_token, session.user.id, session.user.email);
         }
       } finally {
         if (!cancelled) setAuthLoading(false);
@@ -181,21 +214,14 @@ export function AdminPage() {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
       if (cancelled) return;
-      if (event === 'PASSWORD_RECOVERY') {
-        setAuthToken(null);
-        setAuthView('recovery');
-        setAuthError(null);
-        return;
-      }
       if (event === 'SIGNED_OUT' || !session) {
         setAuthToken(null);
         setVerifiedEmail('');
+        clearAdminSessionData();
         return;
       }
       if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session.access_token && session.user) {
-        if (authView !== 'recovery') {
-          void verifyAdminSession(session.access_token, session.user.id, session.user.email);
-        }
+        void verifyAdminSession(session.access_token, session.user.id, session.user.email);
       }
     });
 
@@ -203,7 +229,7 @@ export function AdminPage() {
       cancelled = true;
       subscription.unsubscribe();
     };
-  }, [authView, verifyAdminSession]);
+  }, [clearAdminSessionData, verifyAdminSession]);
 
   const loadOverview = useCallback(async () => {
     if (!supabase || !authToken) return;
@@ -244,7 +270,10 @@ export function AdminPage() {
       setCategories(catsRes.data || []);
       setProducts(prodsRes.data || []);
       setDeliveryRates(ratesRes.data || []);
-      setOrders(ordersRes.data || []);
+      const loadedOrders = ordersRes.data || [];
+      setOrders(loadedOrders);
+      const loadedOrderIds = new Set(loadedOrders.map((o) => o.id));
+      setSelectedOrderIds((prev) => prev.filter((id) => loadedOrderIds.has(id)));
       setSettingsForm(settingsRes.data || null);
       setNotificationLogs(logsRes.data || []);
 
@@ -285,67 +314,37 @@ export function AdminPage() {
     e.preventDefault();
     if (!supabase) return;
     setAuthError(null);
-    setAuthInfo(null);
+    const cleanEmail = normalizeAuthEmail(authEmail);
+    if (!cleanEmail) {
+      setAuthError(lang === 'ar' ? 'يرجى إدخال البريد الإلكتروني بشكل صحيح.' : 'Veuillez saisir une adresse e-mail valide.');
+      return;
+    }
+    if (cleanEmail !== authEmail) {
+      setAuthEmail(cleanEmail);
+    }
     setAuthSubmitting(true);
 
     try {
       const { data, error } = await supabase.auth.signInWithPassword({
-        email: authEmail.trim(),
+        email: cleanEmail,
         password,
       });
 
       if (error || !data.session || !data.user) {
-        setAuthError(error?.message || (lang === 'ar' ? 'بيانات الدخول غير صحيحة.' : 'Identifiants invalides.'));
+        const rawMsg = error?.message || '';
+        if (rawMsg.toLowerCase().includes('invalid login credentials')) {
+          setAuthError(
+            lang === 'ar'
+              ? 'بيانات الدخول غير صحيحة (Invalid login credentials): تحقق من البريد الإلكتروني وكلمة المرور.'
+              : 'Identifiants invalides (Invalid login credentials) : vérifiez l’adresse e-mail et le mot de passe.'
+          );
+        } else {
+          setAuthError(rawMsg || (lang === 'ar' ? 'بيانات الدخول غير صحيحة.' : 'Identifiants invalides.'));
+        }
         return;
       }
 
       await verifyAdminSession(data.session.access_token, data.user.id, data.user.email);
-    } finally {
-      setAuthSubmitting(false);
-    }
-  };
-
-  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!supabase) return;
-    setAuthError(null);
-    setAuthInfo(null);
-    setAuthSubmitting(true);
-
-    try {
-      const { error } = await supabase.auth.resetPasswordForEmail(authEmail.trim(), {
-        redirectTo: `${window.location.origin}/admin`,
-      });
-      if (error) {
-        setAuthError(error.message);
-        return;
-      }
-      setAuthInfo(t.admin.resetSentMsg);
-    } finally {
-      setAuthSubmitting(false);
-    }
-  };
-
-  const handleRecoveryUpdateSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!supabase) return;
-    setAuthError(null);
-    setAuthInfo(null);
-    setAuthSubmitting(true);
-
-    try {
-      const { error } = await supabase.auth.updateUser({ password: newPassword });
-      if (error) {
-        setAuthError(error.message);
-        return;
-      }
-      setNewPassword('');
-      setAuthInfo(t.admin.passwordUpdatedMsg);
-      setAuthView('login');
-      const { data } = await supabase.auth.getSession();
-      if (data.session?.access_token && data.session.user) {
-        await verifyAdminSession(data.session.access_token, data.session.user.id, data.session.user.email);
-      }
     } finally {
       setAuthSubmitting(false);
     }
@@ -358,6 +357,7 @@ export function AdminPage() {
     setAuthToken(null);
     setVerifiedEmail('');
     setPassword('');
+    clearAdminSessionData();
   };
 
   // Image Upload -> Supabase Storage (product-images bucket, RLS verified)
@@ -394,6 +394,16 @@ export function AdminPage() {
     e.preventDefault();
     if (!supabase || !editingProduct) return;
 
+    const cleanImageUrl = String(editingProduct.image_url || '').trim();
+    if (!isSafeImageUrl(cleanImageUrl)) {
+      flashError(
+        lang === 'ar'
+          ? 'رابط الصورة غير صالح (يجب أن يبدأ بـ https:// أو /)'
+          : 'URL d’image invalide (doit commencer par https:// ou /)'
+      );
+      return;
+    }
+
     const payload = {
       category_id: editingProduct.category_id || null,
       slug: String(editingProduct.slug || `item-${Date.now()}`)
@@ -406,7 +416,7 @@ export function AdminPage() {
       price: Number(editingProduct.price || 0),
       is_demo_price: Boolean(editingProduct.is_demo_price),
       stock_quantity: Math.max(0, Math.floor(Number(editingProduct.stock_quantity || 0))),
-      image_url: String(editingProduct.image_url || '').trim(),
+      image_url: cleanImageUrl,
       is_published: editingProduct.is_published !== false,
       is_featured: Boolean(editingProduct.is_featured),
     };
@@ -485,6 +495,16 @@ export function AdminPage() {
     e.preventDefault();
     if (!supabase || !editingCategory) return;
 
+    const cleanCategoryImg = String(editingCategory.image_url || '').trim();
+    if (cleanCategoryImg && !isSafeImageUrl(cleanCategoryImg)) {
+      flashError(
+        lang === 'ar'
+          ? 'رابط صورة التصنيف غير صالح (يجب أن يبدأ بـ https:// أو /)'
+          : 'URL d’image de catégorie invalide (doit commencer par https:// ou /)'
+      );
+      return;
+    }
+
     const payload = {
       slug: String(editingCategory.slug || `cat-${Date.now()}`)
         .toLowerCase()
@@ -493,7 +513,7 @@ export function AdminPage() {
       name_fr: String(editingCategory.name_fr || '').trim(),
       description_ar: String(editingCategory.description_ar || '').trim(),
       description_fr: String(editingCategory.description_fr || '').trim(),
-      image_url: String(editingCategory.image_url || '').trim(),
+      image_url: cleanCategoryImg,
       sort_order: Number(editingCategory.sort_order || 10),
       is_active: editingCategory.is_active !== false,
     };
@@ -535,6 +555,145 @@ export function AdminPage() {
     flashStatus(lang === 'ar' ? 'تم تحديث حالة الطلب' : 'Statut mis à jour');
   };
 
+  const toggleOrderSelection = useCallback((orderId: string) => {
+    setSelectedOrderIds((prev) =>
+      prev.includes(orderId) ? prev.filter((id) => id !== orderId) : [...prev, orderId]
+    );
+  }, []);
+
+  const visibleOrderIds = useMemo(() => orders.map((o) => o.id), [orders]);
+
+  const allVisibleOrdersSelected =
+    visibleOrderIds.length > 0 && visibleOrderIds.every((id) => selectedOrderIds.includes(id));
+
+  const someVisibleOrdersSelected =
+    visibleOrderIds.some((id) => selectedOrderIds.includes(id)) && !allVisibleOrdersSelected;
+
+  const selectedOrdersList = useMemo(
+    () => orders.filter((o) => selectedOrderIds.includes(o.id)),
+    [orders, selectedOrderIds]
+  );
+
+  useEffect(() => {
+    if (selectAllOrdersRef.current) {
+      selectAllOrdersRef.current.indeterminate = someVisibleOrdersSelected;
+    }
+  }, [someVisibleOrdersSelected]);
+
+  useEffect(() => {
+    if (!deleteConfirmState) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !deletingOrders) {
+        setDeleteConfirmState(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [deleteConfirmState, deletingOrders]);
+
+  const toggleSelectAllVisibleOrders = useCallback(() => {
+    if (visibleOrderIds.length === 0) return;
+    setSelectedOrderIds((prev) => {
+      const allSelected = visibleOrderIds.every((id) => prev.includes(id));
+      if (allSelected) {
+        const visibleSet = new Set(visibleOrderIds);
+        return prev.filter((id) => !visibleSet.has(id));
+      }
+      const next = new Set(prev);
+      for (const id of visibleOrderIds) {
+        next.add(id);
+      }
+      return Array.from(next);
+    });
+  }, [visibleOrderIds]);
+
+  const handleConfirmDeleteOrders = async () => {
+    if (!supabase || !authToken || !deleteConfirmState || deletingOrders) return;
+
+    const targetOrders =
+      deleteConfirmState.mode === 'single' ? [deleteConfirmState.order] : deleteConfirmState.orders;
+    const targetIds = targetOrders.map((o) => o.id);
+    if (targetIds.length === 0) {
+      setDeleteConfirmState(null);
+      return;
+    }
+
+    setDeletingOrders(true);
+    try {
+      let deletedIds: string[] = [];
+
+      const { data: directRows, error: directError } = await supabase
+        .from('orders')
+        .delete()
+        .in('id', targetIds)
+        .select('id');
+
+      if (directError) {
+        const isFkError =
+          directError.code === '23503' ||
+          /foreign key|violates foreign key constraint/i.test(directError.message);
+        const isPermissionError =
+          directError.code === '42501' ||
+          /permission|rls|row-level security|policy/i.test(directError.message);
+
+        if (isFkError) {
+          const { data: rpcRows, error: rpcError } = await supabase.rpc('delete_orders_admin', {
+            p_order_ids: targetIds,
+          });
+          if (rpcError) {
+            if (/ADMIN_REQUIRED|permission|rls|policy/i.test(rpcError.message)) {
+              flashError(t.admin.orders.deletePermissionError);
+            } else {
+              flashError(t.admin.orders.deleteForeignKeyError);
+            }
+            setDeleteConfirmState(null);
+            return;
+          }
+          deletedIds = Array.isArray(rpcRows)
+            ? rpcRows
+                .map((r: { deleted_id?: string }) => r.deleted_id)
+                .filter((id): id is string => Boolean(id))
+            : [];
+        } else if (isPermissionError) {
+          flashError(t.admin.orders.deletePermissionError);
+          setDeleteConfirmState(null);
+          return;
+        } else {
+          flashError(`${t.admin.orders.deleteGenericError} (${directError.message})`);
+          setDeleteConfirmState(null);
+          return;
+        }
+      } else {
+        deletedIds = (directRows || []).map((r: { id: string }) => r.id);
+      }
+
+      if (deletedIds.length === 0) {
+        flashError(t.admin.orders.deletePermissionError);
+        setDeleteConfirmState(null);
+        return;
+      }
+
+      const deletedSet = new Set(deletedIds);
+      setOrders((prev) => prev.filter((o) => !deletedSet.has(o.id)));
+      setNotificationLogs((prev) =>
+        prev.filter((log) => !log.order_id || !deletedSet.has(log.order_id))
+      );
+      setSelectedOrderIds((prev) => prev.filter((id) => !deletedSet.has(id)));
+      setDeleteConfirmState(null);
+
+      if (deleteConfirmState.mode === 'single') {
+        flashStatus(`${t.admin.orders.singleDeletedSuccess} ${deleteConfirmState.order.order_number}`);
+      } else {
+        flashStatus(`${t.admin.orders.bulkDeletedSuccess} ${deletedIds.length}`);
+      }
+    } catch (err) {
+      flashError(err instanceof Error ? err.message : t.admin.orders.deleteGenericError);
+      setDeleteConfirmState(null);
+    } finally {
+      setDeletingOrders(false);
+    }
+  };
+
   const handleSaveDeliveryRate = async (rate: DeliveryRate) => {
     if (!supabase) return;
     const draft = rateDrafts[rate.wilaya_code];
@@ -563,6 +722,18 @@ export function AdminPage() {
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!supabase || !settingsForm) return;
+
+    const socialUrls = [settingsForm.instagram_url, settingsForm.facebook_url, settingsForm.tiktok_url]
+      .map((u) => u.trim())
+      .filter(Boolean);
+    if (socialUrls.some((u) => !isSafeHttpUrl(u))) {
+      flashError(
+        lang === 'ar'
+          ? 'روابط التواصل الاجتماعي يجب أن تبدأ بـ https:// أو http://'
+          : 'Les liens sociaux doivent commencer par https:// ou http://'
+      );
+      return;
+    }
 
     const { error } = await supabase
       .from('store_settings')
@@ -757,22 +928,14 @@ export function AdminPage() {
     );
   }
 
-  // Real Supabase Auth Gate (Login / Forgot Password / Recovery)
+  // Real Supabase Auth Login Gate (Email + Password only)
   if (!authToken) {
     return (
       <div className="max-w-md mx-auto px-4 py-12">
         <div className="bg-white border border-[#E6DDD0] rounded-2xl p-6 sm:p-8 space-y-6 shadow-sm">
           <div className="space-y-1.5">
-            <h1 className="font-display text-2xl font-bold text-[#1C1714]">
-              {authView === 'forgot'
-                ? t.admin.resetTitle
-                : authView === 'recovery'
-                ? t.admin.newPasswordTitle
-                : t.admin.signInTitle}
-            </h1>
-            <p className="text-xs sm:text-sm text-[#6B5E53]">
-              {authView === 'forgot' ? t.admin.resetDesc : t.admin.signInDesc}
-            </p>
+            <h1 className="font-display text-2xl font-bold text-[#1C1714]">{t.admin.signInTitle}</h1>
+            <p className="text-xs sm:text-sm text-[#6B5E53]">{t.admin.signInDesc}</p>
           </div>
 
           {authError && (
@@ -780,132 +943,54 @@ export function AdminPage() {
               {authError}
             </div>
           )}
-          {authInfo && (
-            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
-              {authInfo}
-            </div>
-          )}
 
-          {authView === 'login' && (
-            <form onSubmit={handleLoginSubmit} className="space-y-4">
-              <label className="block space-y-1.5">
-                <span className="text-sm font-medium text-[#1C1714]">{t.admin.email}</span>
-                <input
-                  type="email"
-                  required
-                  dir="ltr"
-                  autoComplete="email"
-                  value={authEmail}
-                  onChange={(e) => setAuthEmail(e.target.value)}
-                  placeholder="name@example.com"
-                  className="w-full h-11 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3.5 text-sm font-mono-num focus:outline-none focus:border-[#8E6345]"
-                />
-              </label>
+          <form onSubmit={handleLoginSubmit} className="space-y-4">
+            <label className="block space-y-1.5">
+              <span className="text-sm font-medium text-[#1C1714]">{t.admin.email}</span>
+              <input
+                type="email"
+                required
+                dir="ltr"
+                autoComplete="email"
+                value={authEmail}
+                onChange={(e) => setAuthEmail(e.target.value)}
+                placeholder="name@example.com"
+                className="w-full h-11 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3.5 text-sm font-mono-num focus:outline-none focus:border-[#8E6345]"
+              />
+            </label>
 
-              <label className="block space-y-1.5">
-                <span className="text-sm font-medium text-[#1C1714]">{t.admin.password}</span>
+            <label className="block space-y-1.5">
+              <span className="text-sm font-medium text-[#1C1714]">{t.admin.password}</span>
+              <div className="relative">
                 <input
-                  type="password"
+                  type={showLoginPw ? 'text' : 'password'}
                   required
                   minLength={6}
                   dir="ltr"
                   autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full h-11 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3.5 text-sm focus:outline-none focus:border-[#8E6345]"
+                  className="w-full h-11 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3.5 pe-10 text-sm focus:outline-none focus:border-[#8E6345]"
                 />
-              </label>
-
-              <button
-                type="submit"
-                disabled={authSubmitting}
-                className="w-full h-11 rounded-full bg-[#8E6345] hover:bg-[#7A5339] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
-              >
-                {authSubmitting ? t.admin.signingIn : t.admin.signInBtn}
-              </button>
-
-              <div className="text-center pt-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    setAuthError(null);
-                    setAuthInfo(null);
-                    setAuthView('forgot');
-                  }}
-                  className="text-xs font-semibold text-[#8E6345] hover:underline inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => setShowLoginPw((v) => !v)}
+                  aria-label={showLoginPw ? 'Hide' : 'Show'}
+                  className="absolute inset-y-0 end-3 flex items-center text-[#6B5E53] hover:text-[#1C1714] cursor-pointer"
                 >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>{t.admin.forgotPasswordLink}</span>
+                  {showLoginPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                 </button>
               </div>
-            </form>
-          )}
+            </label>
 
-          {authView === 'forgot' && (
-            <form onSubmit={handleForgotPasswordSubmit} className="space-y-4">
-              <label className="block space-y-1.5">
-                <span className="text-sm font-medium text-[#1C1714]">{t.admin.email}</span>
-                <input
-                  type="email"
-                  required
-                  dir="ltr"
-                  autoComplete="email"
-                  value={authEmail}
-                  onChange={(e) => setAuthEmail(e.target.value)}
-                  placeholder="name@example.com"
-                  className="w-full h-11 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3.5 text-sm font-mono-num focus:outline-none focus:border-[#8E6345]"
-                />
-              </label>
-
-              <button
-                type="submit"
-                disabled={authSubmitting}
-                className="w-full h-11 rounded-full bg-[#8E6345] hover:bg-[#7A5339] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
-              >
-                {authSubmitting ? t.admin.signingIn : t.admin.sendResetBtn}
-              </button>
-
-              <div className="text-center pt-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthError(null);
-                    setAuthInfo(null);
-                    setAuthView('login');
-                  }}
-                  className="text-xs font-semibold text-[#6B5E53] hover:text-[#1C1714] cursor-pointer"
-                >
-                  {t.admin.backToLoginLink}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {authView === 'recovery' && (
-            <form onSubmit={handleRecoveryUpdateSubmit} className="space-y-4">
-              <label className="block space-y-1.5">
-                <span className="text-sm font-medium text-[#1C1714]">{t.admin.newPasswordLabel}</span>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  dir="ltr"
-                  autoComplete="new-password"
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  className="w-full h-11 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3.5 text-sm focus:outline-none focus:border-[#8E6345]"
-                />
-              </label>
-
-              <button
-                type="submit"
-                disabled={authSubmitting}
-                className="w-full h-11 rounded-full bg-[#8E6345] hover:bg-[#7A5339] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
-              >
-                {authSubmitting ? t.admin.signingIn : t.admin.updatePasswordBtn}
-              </button>
-            </form>
-          )}
+            <button
+              type="submit"
+              disabled={authSubmitting}
+              className="w-full h-11 rounded-full bg-[#8E6345] hover:bg-[#7A5339] disabled:opacity-60 text-white text-sm font-semibold transition-colors cursor-pointer"
+            >
+              {authSubmitting ? t.admin.signingIn : t.admin.signInBtn}
+            </button>
+          </form>
         </div>
       </div>
     );
@@ -1605,90 +1690,158 @@ export function AdminPage() {
               {lang === 'ar' ? 'لا توجد طلبات مسجلة بعد.' : 'Aucune commande enregistrée.'}
             </div>
           ) : (
-            orders.map((order) => (
-              <div
-                key={order.id}
-                className="bg-white border border-[#E6DDD0] rounded-2xl p-5 space-y-4"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#EFE6DA]">
-                  <div className="space-y-0.5">
-                    <div className="font-mono-num font-bold text-[#1C1714]" dir="ltr">
-                      {order.order_number}
-                    </div>
-                    <div className="text-xs text-[#6B5E53]">
-                      {new Date(order.created_at).toLocaleString(lang === 'ar' ? 'ar-DZ' : 'fr-DZ')}
-                    </div>
-                  </div>
+            <>
+              {/* Bulk Selection & Action Toolbar */}
+              <div className="bg-white border border-[#E6DDD0] rounded-2xl p-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#1C1714] cursor-pointer select-none">
+                  <input
+                    ref={selectAllOrdersRef}
+                    type="checkbox"
+                    checked={allVisibleOrdersSelected}
+                    onChange={toggleSelectAllVisibleOrders}
+                    className="w-4 h-4 rounded border-[#CBBAA3] accent-[#8E6345] cursor-pointer"
+                  />
+                  <span>
+                    {t.admin.orders.selectAllVisible}{' '}
+                    <span className="font-mono-num text-xs text-[#6B5E53]">({orders.length})</span>
+                  </span>
+                </label>
+
+                {selectedOrdersList.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <span
-                      className={`px-2.5 py-1 rounded-lg border text-xs font-semibold ${
-                        STATUS_LABELS[order.status].badgeClass
-                      }`}
-                    >
-                      {STATUS_LABELS[order.status][lang]}
+                    <span className="px-2.5 py-1 rounded-lg bg-[#FAF6F0] border border-[#E6DDD0] text-xs font-semibold text-[#1C1714] font-mono-num">
+                      {selectedOrdersList.length} {t.admin.orders.selectedLabel}
                     </span>
-                    <select
-                      value={order.status}
-                      onChange={(e) => handleOrderStatusChange(order.id, e.target.value as OrderStatus)}
-                      className="h-9 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-2.5 text-xs font-semibold"
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOrderIds([])}
+                      className="h-9 px-3 rounded-lg border border-[#E6DDD0] hover:bg-[#FAF6F0] text-xs font-medium text-[#4B4138] cursor-pointer"
                     >
-                      {(Object.keys(STATUS_LABELS) as OrderStatus[]).map((st) => (
-                        <option key={st} value={st}>
-                          {STATUS_LABELS[st][lang]}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
-                  <div>
-                    <div className="text-xs text-[#6B5E53]">{lang === 'ar' ? 'الزبون' : 'Client'}</div>
-                    <div className="font-semibold">
-                      {order.customer_first_name} {order.customer_last_name}
-                    </div>
-                    <div className="font-mono-num text-xs text-[#8E6345]" dir="ltr">
-                      {order.customer_phone}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-xs text-[#6B5E53]">{lang === 'ar' ? 'التوصيل' : 'Livraison'}</div>
-                    <div className="font-medium">
-                      {order.wilaya_name} — {order.commune}
-                    </div>
-                    <div className="text-xs text-[#6B5E53]">
-                      {order.delivery_method === 'home' ? t.checkout.homeDelivery : t.checkout.officeDelivery}
-                      {order.address ? ` (${order.address})` : ''}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-xs text-[#6B5E53]">{lang === 'ar' ? 'المبلغ' : 'Montant'}</div>
-                    <div className="font-mono-num font-bold text-[#8E6345]">
-                      {formatCurrency(order.total_amount, lang)}
-                    </div>
-                    <div className="text-xs text-[#6B5E53] font-mono-num">
-                      WhatsApp: {order.whatsapp_status}
-                    </div>
-                  </div>
-                </div>
-
-                {order.items && order.items.length > 0 && (
-                  <div className="bg-[#FAF6F0] rounded-xl p-3 space-y-1.5 text-xs">
-                    {order.items.map((item) => (
-                      <div key={item.id} className="flex justify-between">
-                        <span>
-                          {lang === 'ar' ? item.product_name_ar : item.product_name_fr} ×{' '}
-                          <span className="font-mono-num">{item.quantity}</span>
-                        </span>
-                        <span className="font-mono-num font-semibold">
-                          {formatCurrency(item.line_total, lang)}
-                        </span>
-                      </div>
-                    ))}
+                      {t.admin.orders.clearSelection}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDeleteConfirmState({ mode: 'bulk', orders: selectedOrdersList })}
+                      className="h-9 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {t.admin.orders.deleteSelected} ({selectedOrdersList.length})
+                      </span>
+                    </button>
                   </div>
                 )}
               </div>
-            ))
+
+              {orders.map((order) => {
+                const isSelected = selectedOrderIds.includes(order.id);
+                return (
+                  <div
+                    key={order.id}
+                    className={`bg-white border rounded-2xl p-5 space-y-4 transition-colors ${
+                      isSelected ? 'border-rose-300 ring-1 ring-rose-200 bg-rose-50/15' : 'border-[#E6DDD0]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#EFE6DA]">
+                      <div className="flex items-start gap-3">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleOrderSelection(order.id)}
+                          aria-label={`${t.admin.orders.selectOrderAria} ${order.order_number}`}
+                          className="mt-1 w-4 h-4 rounded border-[#CBBAA3] accent-[#8E6345] cursor-pointer shrink-0"
+                        />
+                        <div className="space-y-0.5">
+                          <div className="font-mono-num font-bold text-[#1C1714]" dir="ltr">
+                            {order.order_number}
+                          </div>
+                          <div className="text-xs text-[#6B5E53]">
+                            {new Date(order.created_at).toLocaleString(lang === 'ar' ? 'ar-DZ' : 'fr-DZ')}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`px-2.5 py-1 rounded-lg border text-xs font-semibold ${
+                            STATUS_LABELS[order.status].badgeClass
+                          }`}
+                        >
+                          {STATUS_LABELS[order.status][lang]}
+                        </span>
+                        <select
+                          value={order.status}
+                          onChange={(e) => handleOrderStatusChange(order.id, e.target.value as OrderStatus)}
+                          className="h-9 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-2.5 text-xs font-semibold"
+                        >
+                          {(Object.keys(STATUS_LABELS) as OrderStatus[]).map((st) => (
+                            <option key={st} value={st}>
+                              {STATUS_LABELS[st][lang]}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteConfirmState({ mode: 'single', order })}
+                          aria-label={`${t.admin.orders.deleteOrderAria} ${order.order_number}`}
+                          title={t.admin.orders.deleteOrderAria}
+                          className="h-9 px-3 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t.admin.orders.deleteOrder}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
+                      <div>
+                        <div className="text-xs text-[#6B5E53]">{lang === 'ar' ? 'الزبون' : 'Client'}</div>
+                        <div className="font-semibold">
+                          {order.customer_first_name} {order.customer_last_name}
+                        </div>
+                        <div className="font-mono-num text-xs text-[#8E6345]" dir="ltr">
+                          {order.customer_phone}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-[#6B5E53]">{lang === 'ar' ? 'التوصيل' : 'Livraison'}</div>
+                        <div className="font-medium">
+                          {order.wilaya_name} — {order.commune}
+                        </div>
+                        <div className="text-xs text-[#6B5E53]">
+                          {order.delivery_method === 'home' ? t.checkout.homeDelivery : t.checkout.officeDelivery}
+                          {order.address ? ` (${order.address})` : ''}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-xs text-[#6B5E53]">{lang === 'ar' ? 'المبلغ' : 'Montant'}</div>
+                        <div className="font-mono-num font-bold text-[#8E6345]">
+                          {formatCurrency(order.total_amount, lang)}
+                        </div>
+                        <div className="text-xs text-[#6B5E53] font-mono-num">
+                          WhatsApp: {order.whatsapp_status}
+                        </div>
+                      </div>
+                    </div>
+
+                    {order.items && order.items.length > 0 && (
+                      <div className="bg-[#FAF6F0] rounded-xl p-3 space-y-1.5 text-xs">
+                        {order.items.map((item) => (
+                          <div key={item.id} className="flex justify-between">
+                            <span>
+                              {lang === 'ar' ? item.product_name_ar : item.product_name_fr} ×{' '}
+                              <span className="font-mono-num">{item.quantity}</span>
+                            </span>
+                            <span className="font-mono-num font-semibold">
+                              {formatCurrency(item.line_total, lang)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </>
           )}
         </div>
       )}
@@ -2067,6 +2220,113 @@ export function AdminPage() {
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Order(s) Confirmation Modal */}
+      {deleteConfirmState && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!deletingOrders) setDeleteConfirmState(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-orders-modal-title"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white border border-[#E6DDD0] rounded-2xl p-6 shadow-xl space-y-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <h2 id="delete-orders-modal-title" className="font-bold text-lg text-[#1C1714]">
+                  {deleteConfirmState.mode === 'single'
+                    ? t.admin.orders.confirmSingleTitle
+                    : t.admin.orders.confirmBulkTitle}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={deletingOrders}
+                onClick={() => setDeleteConfirmState(null)}
+                aria-label={t.admin.orders.cancelBtn}
+                className="p-1.5 rounded-lg text-[#6B5E53] hover:bg-[#FAF6F0] disabled:opacity-50 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-sm text-[#4B4138]">
+              {deleteConfirmState.mode === 'single' ? (
+                <p className="leading-relaxed">
+                  {t.admin.orders.confirmSingleDescPrefix}{' '}
+                  <span
+                    dir="ltr"
+                    className="inline-block font-mono-num font-bold text-[#1C1714] bg-[#FAF6F0] border border-[#E6DDD0] px-2 py-0.5 rounded-md"
+                  >
+                    {deleteConfirmState.order.order_number}
+                  </span>
+                  {' — '}
+                  <span className="font-semibold text-[#1C1714]">
+                    {deleteConfirmState.order.customer_first_name}{' '}
+                    {deleteConfirmState.order.customer_last_name}
+                  </span>
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  <p className="leading-relaxed">
+                    {t.admin.orders.confirmBulkDescPrefix}{' '}
+                    <span className="font-mono-num font-bold text-rose-700">
+                      {deleteConfirmState.orders.length}
+                    </span>{' '}
+                    {t.admin.orders.confirmBulkDescSuffix}
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-2 rounded-xl bg-[#FAF6F0] border border-[#E6DDD0]">
+                    {deleteConfirmState.orders.map((ord) => (
+                      <span
+                        key={ord.id}
+                        dir="ltr"
+                        className="font-mono-num text-[11px] font-semibold text-[#1C1714] bg-white border border-[#E6DDD0] px-2 py-0.5 rounded"
+                      >
+                        {ord.order_number}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs leading-relaxed flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-700" />
+                <span>{t.admin.orders.irreversibleWarning}</span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={deletingOrders}
+                onClick={() => setDeleteConfirmState(null)}
+                className="h-10 px-5 rounded-full border border-[#E6DDD0] hover:bg-[#FAF6F0] text-sm font-semibold text-[#1C1714] disabled:opacity-50 cursor-pointer"
+              >
+                {t.admin.orders.cancelBtn}
+              </button>
+              <button
+                type="button"
+                disabled={deletingOrders}
+                onClick={() => void handleConfirmDeleteOrders()}
+                className="h-10 px-5 rounded-full bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+                <span>
+                  {deletingOrders ? t.admin.orders.deletingBtn : t.admin.orders.confirmDeleteBtn}
+                </span>
+              </button>
             </div>
           </div>
         </div>

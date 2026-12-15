@@ -3,6 +3,12 @@ import type { Category, DeliveryRate, Product, StoreSettings } from '../types/st
 export const BRAND_ASSETS = {
   logo: '/assets/aistudio/475357189_527419950460289_3200327683474694055_n_ab21a540.jpg',
   heroBanner: '/src/assets/images/hero_deco_house_banner_1797190661077.jpg',
+  heroSlides: [
+    '/src/assets/images/hero_deco_house_banner_1797190661077.jpg',
+    '/src/assets/images/hero_vanity_editorial_1797340811341.jpg',
+    '/src/assets/images/hero_evening_ambiance_1797340813112.jpg',
+  ],
+  craftsmanshipShowcase: '/src/assets/images/craftsmanship_showcase_1797340812912.jpg',
   dhdSourceSheet: '/assets/aistudio/images__1__6b200520.jpg',
 };
 
