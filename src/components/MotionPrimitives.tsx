@@ -26,7 +26,6 @@ export function ScrollProgressBar({ dir }: { dir: 'rtl' | 'ltr' }) {
 export function RevealSection({
   children,
   className = '',
-  delay = 0,
   id,
 }: {
   children: React.ReactNode;
@@ -35,16 +34,9 @@ export function RevealSection({
   id?: string;
 }) {
   return (
-    <motion.section
-      id={id}
-      initial={{ opacity: 0, y: 20 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, amount: 'some' }}
-      transition={{ duration: 0.56, delay, ease: LUXURY_EASE }}
-      className={className}
-    >
+    <section id={id} className={className}>
       {children}
-    </motion.section>
+    </section>
   );
 }
 
@@ -55,24 +47,7 @@ export function StaggerGrid({
   children: React.ReactNode;
   className?: string;
 }) {
-  return (
-    <motion.div
-      initial="hidden"
-      whileInView="visible"
-      viewport={{ once: true, amount: 'some' }}
-      variants={{
-        hidden: {},
-        visible: {
-          transition: {
-            staggerChildren: 0.065,
-          },
-        },
-      }}
-      className={className}
-    >
-      {children}
-    </motion.div>
-  );
+  return <div className={className}>{children}</div>;
 }
 
 export function StaggerItem({
@@ -82,22 +57,7 @@ export function StaggerItem({
   children: React.ReactNode;
   className?: string;
 }) {
-  return (
-    <motion.div
-      variants={{
-        hidden: { opacity: 0, y: 16, scale: 0.985 },
-        visible: {
-          opacity: 1,
-          y: 0,
-          scale: 1,
-          transition: { duration: 0.48, ease: LUXURY_EASE },
-        },
-      }}
-      className={className}
-    >
-      {children}
-    </motion.div>
-  );
+  return <div className={className}>{children}</div>;
 }
 
 export function PageTransition({

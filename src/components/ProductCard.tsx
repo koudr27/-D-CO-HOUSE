@@ -6,7 +6,6 @@ import { useStore } from '../context/StoreContext';
 import { formatCurrency } from '../i18n/translations';
 import type { Product } from '../types/store';
 import { SafeImage } from './SafeImage';
-import { LUXURY_EASE } from './MotionPrimitives';
 
 export function ProductCard({ product }: { product: Product }) {
   const { lang, t } = useLanguage();
@@ -32,11 +31,9 @@ export function ProductCard({ product }: { product: Product }) {
   };
 
   return (
-    <motion.article
+    <article
       onClick={() => navigate(`/product/${product.slug}`)}
-      whileHover={{ y: -4 }}
-      transition={{ duration: 0.24, ease: LUXURY_EASE }}
-      className="group bg-white rounded-2xl border border-[#E6DDD0] overflow-hidden flex flex-col justify-between transition-shadow duration-300 hover:shadow-[0_18px_36px_-14px_rgba(28,23,20,0.16)] cursor-pointer"
+      className="group bg-white rounded-2xl border border-[#E6DDD0] overflow-hidden flex flex-col justify-between transition-all duration-300 hover:-translate-y-1 hover:shadow-[0_18px_36px_-14px_rgba(28,23,20,0.16)] cursor-pointer"
     >
       <div>
         <div className="relative aspect-[4/3] bg-[#F4ECE2] overflow-hidden card-sheen">
@@ -128,6 +125,6 @@ export function ProductCard({ product }: { product: Product }) {
           </AnimatePresence>
         </motion.button>
       </div>
-    </motion.article>
+    </article>
   );
 }

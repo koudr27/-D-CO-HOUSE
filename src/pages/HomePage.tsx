@@ -327,34 +327,26 @@ export function HomePage() {
           </button>
         </div>
 
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={selectedCategorySlug || 'all'}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -6 }}
-            transition={{ duration: 0.26, ease: LUXURY_EASE }}
-          >
-            {displayedHomeProducts.length === 0 ? (
-              <div className="bg-white border border-[#E6DDD0] rounded-2xl p-10 text-center space-y-3">
-                <p className="text-sm text-[#6B5E53]">{t.product.noProducts}</p>
-                <button
-                  type="button"
-                  onClick={() => setSelectedCategorySlug(null)}
-                  className="px-5 py-2 rounded-full bg-[#8E6345] text-white text-xs font-semibold cursor-pointer"
-                >
-                  {t.filters.allCategories}
-                </button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-                {displayedHomeProducts.map((product) => (
-                  <ProductCard key={product.id} product={product} />
-                ))}
-              </div>
-            )}
-          </motion.div>
-        </AnimatePresence>
+        <div>
+          {displayedHomeProducts.length === 0 ? (
+            <div className="bg-white border border-[#E6DDD0] rounded-2xl p-10 text-center space-y-3">
+              <p className="text-sm text-[#6B5E53]">{t.product.noProducts}</p>
+              <button
+                type="button"
+                onClick={() => setSelectedCategorySlug(null)}
+                className="px-5 py-2 rounded-full bg-[#8E6345] text-white text-xs font-semibold cursor-pointer"
+              >
+                {t.filters.allCategories}
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {displayedHomeProducts.map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
+            </div>
+          )}
+        </div>
       </RevealSection>
 
       {/* 4.5. How to Order Section */}
