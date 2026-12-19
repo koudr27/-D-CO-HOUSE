@@ -1,0 +1,327 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-ar: 'Cairo', sans-serif;
+    --font-fr-display: 'Playfair Display', Georgia, serif;
+    --font-fr-sans: 'Plus Jakarta Sans', sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  html {
+    scroll-behavior: auto;
+    scroll-padding-top: 5.5rem;
+    background-color: #FAF6F0;
+    color: #1C1714;
+  }
+
+  @media (min-width: 768px) {
+    html {
+      scroll-padding-top: 6.5rem;
+    }
+  }
+
+  html[dir="rtl"] body {
+    font-family: var(--font-ar);
+  }
+
+  html[dir="ltr"] body {
+    font-family: var(--font-fr-sans);
+  }
+
+  html[dir="ltr"] .font-display {
+    font-family: var(--font-fr-display);
+  }
+
+  html[dir="rtl"] .font-display {
+    font-family: var(--font-ar);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+}
+
+@keyframes categoryProductsReveal {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .category-products-enter {
+    animation: categoryProductsReveal 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  @keyframes heroKenBurns {
+    0% {
+      transform: scale(1) translate3d(0, 0, 0);
+    }
+    100% {
+      transform: scale(1.08) translate3d(-1.2%, -0.8%, 0);
+    }
+  }
+
+  .hero-ken-burns {
+    animation: heroKenBurns 7.5s cubic-bezier(0.25, 0.1, 0.25, 1) forwards;
+    will-change: transform;
+  }
+
+  @keyframes ambientGoldDrift {
+    0%, 100% {
+      opacity: 0.22;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+    50% {
+      opacity: 0.38;
+      transform: translate3d(-2%, 1.5%, 0) scale(1.06);
+    }
+  }
+
+  .ambient-gold-glow {
+    animation: ambientGoldDrift 9s ease-in-out infinite;
+    will-change: transform, opacity;
+  }
+
+  @keyframes reelProgressFill {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+
+  .ambient-reel-bar {
+    transform-origin: left center;
+    animation: reelProgressFill 6.5s linear forwards;
+  }
+
+  [dir="rtl"] .ambient-reel-bar {
+    transform-origin: right center;
+  }
+
+  .card-sheen {
+    position: relative;
+    overflow: hidden;
+  }
+
+  .card-sheen::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      115deg,
+      transparent 28%,
+      rgba(255, 248, 238, 0.18) 48%,
+      rgba(255, 255, 255, 0.34) 52%,
+      rgba(255, 248, 238, 0.18) 56%,
+      transparent 74%
+    );
+    transform: translateX(-140%);
+    transition: transform 720ms cubic-bezier(0.22, 1, 0.36, 1);
+    z-index: 2;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .card-sheen:hover::after {
+      transform: translateX(140%);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+  }
+
+/* Luxury CTA button animations (GPU-composited shimmer + lift + tap feedback) */
+.btn-cta-shimmer,
+.btn-cta-secondary {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  transform: translateZ(0);
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 200ms ease,
+    border-color 200ms ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.btn-cta-shimmer::after,
+.btn-cta-secondary::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    110deg,
+    transparent 20%,
+    rgba(255, 248, 238, 0.16) 44%,
+    rgba(255, 255, 255, 0.36) 50%,
+    rgba(255, 248, 238, 0.16) 56%,
+    transparent 80%
+  );
+  transform: translateX(-135%);
+  transition: transform 680ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 0;
+}
+
+.btn-cta-shimmer > *,
+.btn-cta-secondary > * {
+  position: relative;
+  z-index: 1;
+}
+
+.btn-cta-shimmer .cta-icon,
+.btn-cta-secondary .cta-icon {
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-cta-shimmer:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 12px 26px -6px rgba(142, 99, 69, 0.52), 0 4px 10px -2px rgba(21, 18, 15, 0.28);
+  }
+
+  .btn-cta-secondary:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 24px -6px rgba(21, 18, 15, 0.38);
+  }
+
+  .btn-cta-shimmer:hover::after,
+  .btn-cta-secondary:hover::after {
+    transform: translateX(135%);
+  }
+
+  [dir="rtl"] .btn-cta-shimmer:hover .cta-icon {
+    transform: translateX(-4px);
+  }
+
+  [dir="ltr"] .btn-cta-shimmer:hover .cta-icon {
+    transform: translateX(4px);
+  }
+
+  .btn-cta-secondary:hover .cta-icon {
+    transform: translateY(2px);
+  }
+}
+
+.btn-cta-shimmer:active,
+.btn-cta-secondary:active {
+  transform: translateY(0) scale(0.97);
+  transition-duration: 95ms;
+}
+
+@media (hover: none) {
+  .btn-cta-shimmer:active {
+    background-color: #7A5339;
+    box-shadow: 0 4px 12px -2px rgba(142, 99, 69, 0.4);
+  }
+
+  .btn-cta-secondary:active {
+    background-color: rgba(255, 255, 255, 0.28);
+  }
+}
+
+/* Hero main headline: staggered 2-line entrance + continuous floating */
+@keyframes heroHeadlineEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 16px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes heroHeadlineFloat {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+.hero-headline-float {
+  text-shadow: 0 2px 12px rgba(21, 18, 15, 0.32);
+  animation-name: heroHeadlineFloat;
+  animation-duration: 5s;
+  animation-timing-function: ease-in-out;
+  animation-delay: 1.5s;
+  animation-iteration-count: infinite;
+  animation-direction: alternate;
+  animation-fill-mode: both;
+  will-change: transform;
+}
+
+.hero-headline-line {
+  display: block;
+  animation-name: heroHeadlineEnter;
+  animation-duration: 1.3s;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+  will-change: opacity, transform;
+}
+
+.hero-headline-line-1 {
+  animation-delay: 0.12s;
+}
+
+.hero-headline-line-2 {
+  animation-delay: 0.34s;
+}
+
+/* Custom subtle warm scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #F4ECE2;
+}
+::-webkit-scrollbar-thumb {
+  background: #C5B29E;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #8E6345;
+}
+
+@keyframes announcement-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.announcement-track {
+  display: flex;
+  width: max-content;
+  min-width: max-content;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  animation: announcement-marquee 15s linear infinite !important;
+  will-change: transform;
+}

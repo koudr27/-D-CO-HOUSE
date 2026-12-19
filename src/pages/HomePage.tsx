@@ -196,15 +196,6 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* Demo prices transparency banner */}
-      {products.some((p) => p.is_demo_price) && (
-        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 -mt-8 relative z-20">
-          <div className="bg-white border border-[#E6DDD0] rounded-xl px-4 py-3 text-xs sm:text-sm text-[#6B5E53] shadow-sm">
-            <span>{t.product.demoBanner}</span>
-          </div>
-        </div>
-      )}
-
       {/* 2. Categories Section */}
       <RevealSection
         id="categories-section"

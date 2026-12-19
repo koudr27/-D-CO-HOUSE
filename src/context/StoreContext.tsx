@@ -5,7 +5,6 @@ import {
   INITIAL_PRODUCTS,
   INITIAL_STORE_SETTINGS,
 } from '../data/seedData';
-import { isSupabaseClientConfigured, supabase } from '../lib/supabase';
 import { scheduleSmoothScrollToY } from '../utils/smoothScroll';
 import type { CartItem, Category, DeliveryRate, Product, StoreSettings } from '../types/store';
 
@@ -14,7 +13,7 @@ interface StoreContextValue {
   products: Product[];
   deliveryRates: DeliveryRate[];
   settings: StoreSettings;
-  dataSource: 'supabase' | 'unconfigured' | 'error';
+  dataSource: 'neon' | 'error';
   loading: boolean;
   cart: CartItem[];
   cartCount: number;
@@ -38,9 +37,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
   const [deliveryRates, setDeliveryRates] = useState<DeliveryRate[]>(INITIAL_DELIVERY_RATES);
   const [settings, setSettings] = useState<StoreSettings>(INITIAL_STORE_SETTINGS);
-  const [dataSource, setDataSource] = useState<'supabase' | 'unconfigured' | 'error'>(
-    isSupabaseClientConfigured ? 'supabase' : 'unconfigured'
-  );
+  const [dataSource, setDataSource] = useState<'neon' | 'error'>('neon');
   const [loading, setLoading] = useState(true);
   const [isCartDrawerOpen, setCartDrawerOpen] = useState(false);
 
@@ -84,31 +81,6 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const loadFromDirectSupabase = useCallback(async (): Promise<boolean> => {
-    if (!isSupabaseClientConfigured || !supabase) return false;
-    try {
-      const [catsRes, prodsRes, ratesRes, settingsRes] = await Promise.all([
-        supabase.from('categories').select('*').eq('is_active', true).order('sort_order', { ascending: true }),
-        supabase.from('products').select('*').eq('is_published', true).order('created_at', { ascending: false }),
-        supabase.from('delivery_rates').select('*').eq('is_active', true).order('wilaya_code', { ascending: true }),
-        supabase.from('store_settings').select('*').eq('id', 1).maybeSingle(),
-      ]);
-
-      if (catsRes.error || prodsRes.error || ratesRes.error) {
-        return false;
-      }
-
-      if (catsRes.data && catsRes.data.length > 0) setCategories(catsRes.data);
-      if (prodsRes.data && prodsRes.data.length > 0) setProducts(prodsRes.data);
-      if (ratesRes.data && ratesRes.data.length > 0) setDeliveryRates(ratesRes.data);
-      if (settingsRes.data) setSettings(settingsRes.data);
-      setDataSource('supabase');
-      return true;
-    } catch {
-      return false;
-    }
-  }, []);
-
   const refreshStore = useCallback(async () => {
     try {
       const res = await fetch('/api/store/bootstrap');
@@ -116,25 +88,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
       if (res.ok && contentType.includes('application/json')) {
         const data = await res.json();
-        if (data.source === 'supabase') {
-          if (Array.isArray(data.categories) && data.categories.length > 0) setCategories(data.categories);
-          if (Array.isArray(data.products) && data.products.length > 0) setProducts(data.products);
-          if (Array.isArray(data.deliveryRates) && data.deliveryRates.length > 0) setDeliveryRates(data.deliveryRates);
-          if (data.settings) setSettings(data.settings);
-          setDataSource('supabase');
-          return;
-        }
-      }
-
-      if (isSupabaseClientConfigured && supabase) {
-        await loadFromDirectSupabase();
+        if (Array.isArray(data.categories) && data.categories.length > 0) setCategories(data.categories);
+        if (Array.isArray(data.products) && data.products.length > 0) setProducts(data.products);
+        if (Array.isArray(data.deliveryRates) && data.deliveryRates.length > 0) setDeliveryRates(data.deliveryRates);
+        if (data.settings) setSettings(data.settings);
+        setDataSource('neon');
       }
     } catch {
-      // Keep initial seed data on static hosting failure so store is never blank
+      // Keep initial seed data on error so store is never blank
+      setDataSource('error');
     } finally {
       setLoading(false);
     }
-  }, [loadFromDirectSupabase]);
+  }, []);
 
   useEffect(() => {
     refreshStore();

@@ -2,12 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Eye, EyeOff, KeyRound } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
-import { isSupabaseClientConfigured, supabase } from '../lib/supabase';
 
 export function ResetPasswordPage() {
   const { lang, t } = useLanguage();
   const { navigate } = useStore();
 
+  const [token, setToken] = useState<string>('');
   const [loadingSession, setLoadingSession] = useState(true);
   const [hasRecoverySession, setHasRecoverySession] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
@@ -25,96 +25,77 @@ export function ResetPasswordPage() {
   const [emailStatus, setEmailStatus] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!supabase || !isSupabaseClientConfigured) {
-      setLoadingSession(false);
-      setSessionError(lang === 'ar' ? 'اتصال Supabase غير مهيأ.' : 'Connexion Supabase non configurée.');
-      return;
-    }
-
     let cancelled = false;
 
-    async function checkRecoverySession() {
-      if (!supabase) return;
-      try {
-        const { data, error } = await supabase.auth.getSession();
-        if (error) {
-          if (!cancelled) {
-            setSessionError(error.message);
-            setHasRecoverySession(false);
-          }
-          return;
-        }
+    async function checkToken() {
+      // Look for token in query parameter or hash
+      const searchParams = new URLSearchParams(window.location.search);
+      let extractedToken = searchParams.get('token');
 
-        if (data.session?.user) {
-          if (!cancelled) {
-            setHasRecoverySession(true);
-          }
+      if (!extractedToken && window.location.hash) {
+        const hashParams = new URLSearchParams(window.location.hash.replace(/^#\/?/, ''));
+        extractedToken = hashParams.get('token');
+      }
+
+      if (!extractedToken) {
+        if (!cancelled) {
+          setLoadingSession(false);
+          setHasRecoverySession(false);
+          setSessionError(t.admin.resetPasswordPage.invalidSessionError);
+        }
+        return;
+      }
+
+      setToken(extractedToken);
+
+      try {
+        const res = await fetch('/api/admin/verify-reset-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: extractedToken }),
+        });
+
+        const data = await res.json();
+        if (cancelled) return;
+
+        if (res.ok && data.valid) {
+          setHasRecoverySession(true);
+          setSessionError(null);
         } else {
-          const hash = window.location.hash;
-          if (hash && (hash.includes('type=recovery') || hash.includes('access_token'))) {
-            setTimeout(async () => {
-              if (!supabase || cancelled) return;
-              const { data: retryData } = await supabase.auth.getSession();
-              if (retryData.session?.user) {
-                if (!cancelled) setHasRecoverySession(true);
-              } else {
-                if (!cancelled) {
-                  setSessionError(t.admin.resetPasswordPage.invalidSessionError);
-                  setHasRecoverySession(false);
-                }
-              }
-              setLoadingSession(false);
-            }, 800);
-            return;
-          } else {
-            if (!cancelled) {
-              setSessionError(t.admin.resetPasswordPage.invalidSessionError);
-              setHasRecoverySession(false);
-            }
-          }
+          setHasRecoverySession(false);
+          setSessionError(data.error || t.admin.resetPasswordPage.invalidSessionError);
         }
       } catch (err) {
         if (!cancelled) {
-          setSessionError(err instanceof Error ? err.message : t.admin.resetPasswordPage.invalidSessionError);
           setHasRecoverySession(false);
+          setSessionError(err instanceof Error ? err.message : t.admin.resetPasswordPage.invalidSessionError);
         }
       } finally {
-        if (!cancelled && !window.location.hash.includes('type=recovery')) {
+        if (!cancelled) {
           setLoadingSession(false);
         }
       }
     }
 
-    checkRecoverySession();
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      if (cancelled) return;
-      if (event === 'PASSWORD_RECOVERY' || (event === 'SIGNED_IN' && session?.user)) {
-        setHasRecoverySession(true);
-        setSessionError(null);
-        setLoadingSession(false);
-      }
-    });
+    checkToken();
 
     return () => {
       cancelled = true;
-      subscription.unsubscribe();
     };
-  }, [lang, t]);
+  }, [t.admin.resetPasswordPage.invalidSessionError]);
 
   const handleRequestResetEmail = async () => {
-    if (!supabase) return;
     setSendingEmail(true);
     setEmailStatus(null);
     try {
-      const redirectUrl = 'https://d-co-house.pages.dev/reset-password';
-      const { error } = await supabase.auth.resetPasswordForEmail('yt742628@gmail.com', {
-        redirectTo: redirectUrl,
+      const res = await fetch('/api/admin/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'yt742628@gmail.com' }),
       });
-      if (error) {
-        setEmailStatus(error.message);
+      const data = await res.json();
+      if (!res.ok) {
+        setEmailStatus(data.error || 'فشل إرسال البريد');
         return;
       }
       setEmailStatus(t.admin.resetPasswordPage.emailSentMsg);
@@ -127,7 +108,7 @@ export function ResetPasswordPage() {
 
   const handleUpdatePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase || submitting || !hasRecoverySession) return;
+    if (submitting || !hasRecoverySession || !token) return;
 
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -145,12 +126,18 @@ export function ResetPasswordPage() {
 
     setSubmitting(true);
     try {
-      const { error } = await supabase.auth.updateUser({
-        password: newPassword,
+      const res = await fetch('/api/admin/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          token,
+          newPassword,
+        }),
       });
 
-      if (error) {
-        setErrorMsg(error.message);
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(data.error || t.admin.changePassword.unauthorizedError);
         return;
       }
 
@@ -182,7 +169,7 @@ export function ResetPasswordPage() {
 
         {loadingSession ? (
           <div className="py-12 text-center text-sm text-[#6B5E53]">
-            {lang === 'ar' ? 'جاري التحقق من جلسة الاستعادة...' : 'Vérification de la session de récupération...'}
+            {lang === 'ar' ? 'جاري التحقق من رمز الاستعادة...' : 'Vérification du jeton de récupération...'}
           </div>
         ) : !hasRecoverySession ? (
           <div className="space-y-4">

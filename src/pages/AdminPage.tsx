@@ -9,6 +9,7 @@ import {
   KeyRound,
   Lock,
   LogOut,
+  Mail,
   MessageSquareWarning,
   Minus,
   Package,
@@ -26,12 +27,6 @@ import {
 import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
 import { formatCurrency, STATUS_LABELS } from '../i18n/translations';
-import {
-  isSupabaseClientConfigured,
-  supabase,
-  supabaseAuthDiagnostics,
-  SUPABASE_PROJECT_URL,
-} from '../lib/supabase';
 import type {
   Category,
   DeliveryRate,
@@ -97,7 +92,7 @@ export function AdminPage() {
   const [stockDrafts, setStockDrafts] = useState<Record<string, string>>({});
   const [savingStockId, setSavingStockId] = useState<string | null>(null);
 
-  // Admin password change state (strictly verified & updated via Supabase Auth, never persisted)
+  // Admin password change state (strictly verified & updated via Neon PostgreSQL + bcrypt)
   const [currentAdminPassword, setCurrentAdminPassword] = useState('');
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [confirmAdminPassword, setConfirmAdminPassword] = useState('');
@@ -109,6 +104,19 @@ export function AdminPage() {
   const [passwordChangeSuccess, setPasswordChangeSuccess] = useState<string | null>(null);
   const [sendingAdminResetEmail, setSendingAdminResetEmail] = useState(false);
   const [adminResetEmailStatus, setAdminResetEmailStatus] = useState<string | null>(null);
+
+  // Admin email change state (6-digit OTP verified via Resend & Neon PostgreSQL)
+  const [emailChangeOpen, setEmailChangeOpen] = useState(false);
+  const [emailChangeStep, setEmailChangeStep] = useState<1 | 2>(1);
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [emailChangePassword, setEmailChangePassword] = useState('');
+  const [showEmailChangePw, setShowEmailChangePw] = useState(false);
+  const [emailChangeOtp, setEmailChangeOtp] = useState('');
+  const [sendingEmailOtp, setSendingEmailOtp] = useState(false);
+  const [verifyingEmailOtp, setVerifyingEmailOtp] = useState(false);
+  const [emailChangeError, setEmailChangeError] = useState<string | null>(null);
+  const [emailChangeSuccess, setEmailChangeSuccess] = useState<string | null>(null);
+  const [emailResendCooldown, setEmailResendCooldown] = useState(0);
 
   // Orders selection & delete confirmation state
   const [selectedOrderIds, setSelectedOrderIds] = useState<string[]>([]);
@@ -147,6 +155,15 @@ export function AdminPage() {
     setConfirmAdminPassword('');
     setPasswordChangeError(null);
     setPasswordChangeSuccess(null);
+    setEmailChangeOpen(false);
+    setEmailChangeStep(1);
+    setNewAdminEmail('');
+    setEmailChangePassword('');
+    setShowEmailChangePw(false);
+    setEmailChangeOtp('');
+    setEmailChangeError(null);
+    setEmailChangeSuccess(null);
+    setEmailResendCooldown(0);
     setSelectedOrderIds([]);
     setDeleteConfirmState(null);
     setDeletingOrders(false);
@@ -154,168 +171,89 @@ export function AdminPage() {
     setErrorMessage(null);
   }, []);
 
-  const verifyAdminSession = useCallback(
-    async (accessToken: string, userId: string, userEmail?: string): Promise<boolean> => {
-      if (!supabase) return false;
-
-      const { data: profile, error: profileError } = await supabase
-        .from('profiles')
-        .select('id, email, role')
-        .eq('id', userId)
-        .maybeSingle();
-
-      if (profileError) {
-        await supabase.auth.signOut();
-        setAuthToken(null);
-        setVerifiedEmail('');
-        clearAdminSessionData();
-        setAuthError(profileError.message);
-        return false;
+  const adminFetch = useCallback(
+    (input: RequestInfo | URL, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      headers.set('X-Requested-With', 'XMLHttpRequest');
+      if (authToken && authToken !== 'cookie-session') {
+        headers.set('Authorization', `Bearer ${authToken}`);
       }
-
-      if (!profile || profile.role !== 'admin') {
-        await supabase.auth.signOut();
-        setAuthToken(null);
-        setVerifiedEmail('');
-        clearAdminSessionData();
-        setAuthError(t.admin.unauthorizedRole);
-        return false;
-      }
-
-      setAuthToken(accessToken);
-      setVerifiedEmail(profile.email || userEmail || '');
-      setAuthError(null);
-      return true;
+      return fetch(input, {
+        ...init,
+        credentials: 'include',
+        headers,
+      });
     },
-    [clearAdminSessionData, t.admin.unauthorizedRole]
+    [authToken]
   );
 
-  // Initialize Supabase Auth session listener (no fake/demo auth)
-  useEffect(() => {
-    if (!isSupabaseClientConfigured || !supabase) {
-      setAuthLoading(false);
-      return;
-    }
-
-    let cancelled = false;
-
-    async function initSession() {
-      if (!supabase) return;
-      try {
-        const { data, error } = await supabase.auth.getSession();
-        if (error) {
-          if (!cancelled) setAuthError(error.message);
-          return;
-        }
-        let session = data.session;
-        if (session?.access_token && session.user && !cancelled) {
-          const { data: userCheck, error: userCheckError } = await supabase.auth.getUser(
-            session.access_token
-          );
-          if (userCheckError || !userCheck?.user) {
-            const { data: refreshed, error: refreshError } = await supabase.auth.refreshSession();
-            if (refreshError || !refreshed.session || !refreshed.user) {
-              await supabase.auth.signOut();
-              if (!cancelled) {
-                setAuthToken(null);
-                setVerifiedEmail('');
-                clearAdminSessionData();
-              }
-              return;
-            }
-            session = refreshed.session;
-          }
-          if (!cancelled && session?.access_token && session.user) {
-            await verifyAdminSession(session.access_token, session.user.id, session.user.email);
-          }
-        }
-      } finally {
-        if (!cancelled) setAuthLoading(false);
-      }
-    }
-
-    initSession();
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((event, session) => {
-      if (cancelled) return;
-      if (event === 'SIGNED_OUT' || !session) {
+  const verifyAdminSession = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await fetch('/api/admin/me', {
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+      });
+      if (!res.ok) {
         setAuthToken(null);
         setVerifiedEmail('');
         clearAdminSessionData();
-        return;
+        return false;
       }
-      if (manualLoginInFlightRef.current || passwordChangeInFlightRef.current) {
-        if (event === 'TOKEN_REFRESHED' && session.access_token) {
-          setAuthToken(session.access_token);
-        }
-        return;
-      }
-      if ((event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') && session.access_token && session.user) {
-        void verifyAdminSession(session.access_token, session.user.id, session.user.email);
-      }
-    });
+      const data = await res.json();
+      setAuthToken('cookie-session');
+      setVerifiedEmail(data.email || '');
+      setAuthError(null);
+      return true;
+    } catch {
+      return false;
+    }
+  }, [clearAdminSessionData]);
 
-    return () => {
-      cancelled = true;
-      subscription.unsubscribe();
-    };
-  }, [clearAdminSessionData, verifyAdminSession]);
+  useEffect(() => {
+    verifyAdminSession().finally(() => setAuthLoading(false));
+  }, [verifyAdminSession]);
+
+  useEffect(() => {
+    if (emailResendCooldown <= 0) return;
+    const timer = setInterval(() => {
+      setEmailResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [emailResendCooldown]);
 
   const loadOverview = useCallback(async () => {
-    if (!supabase || !authToken) return;
+    if (!authToken) return;
     setLoadingData(true);
     setErrorMessage(null);
     try {
-      const [catsRes, prodsRes, ratesRes, ordersRes, settingsRes, logsRes, healthRes] =
-        await Promise.all([
-          supabase.from('categories').select('*').order('sort_order', { ascending: true }),
-          supabase.from('products').select('*').order('created_at', { ascending: false }),
-          supabase.from('delivery_rates').select('*').order('wilaya_code', { ascending: true }),
-          supabase
-            .from('orders')
-            .select('*, items:order_items(*)')
-            .order('created_at', { ascending: false }),
-          supabase.from('store_settings').select('*').eq('id', 1).maybeSingle(),
-          supabase
-            .from('notification_logs')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(50),
-          fetch('/api/health').catch(() => null),
-        ]);
+      const res = await adminFetch('/api/admin/overview');
 
-      const queryError =
-        catsRes.error ||
-        prodsRes.error ||
-        ratesRes.error ||
-        ordersRes.error ||
-        settingsRes.error ||
-        logsRes.error;
-
-      if (queryError) {
-        flashError(queryError.message);
+      if (res.status === 401) {
+        setAuthToken(null);
+        clearAdminSessionData();
+        setAuthError(lang === 'ar' ? 'انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً.' : 'Session expirée, veuillez vous reconnecter.');
         return;
       }
 
-      setCategories(catsRes.data || []);
-      setProducts(prodsRes.data || []);
-      setDeliveryRates(ratesRes.data || []);
-      const loadedOrders = ordersRes.data || [];
-      setOrders(loadedOrders);
-      const loadedOrderIds = new Set(loadedOrders.map((o) => o.id));
-      setSelectedOrderIds((prev) => prev.filter((id) => loadedOrderIds.has(id)));
-      setSettingsForm(settingsRes.data || null);
-      setNotificationLogs(logsRes.data || []);
-
-      if (healthRes && healthRes.ok && healthRes.headers.get('content-type')?.includes('application/json')) {
-        const health = await healthRes.json();
-        setWhatsappConfigured(Boolean(health.whatsappConfigured));
+      const data = await res.json();
+      if (!res.ok) {
+        flashError(data.error || 'Failed to load admin data');
+        return;
       }
 
+      setCategories(data.categories || []);
+      setProducts(data.products || []);
+      setDeliveryRates(data.deliveryRates || []);
+      const loadedOrders = data.orders || [];
+      setOrders(loadedOrders);
+      const loadedOrderIds = new Set(loadedOrders.map((o: Order) => o.id));
+      setSelectedOrderIds((prev) => prev.filter((id) => loadedOrderIds.has(id)));
+      setSettingsForm(data.settings || null);
+      setNotificationLogs(data.notificationLogs || []);
+      setWhatsappConfigured(Boolean(data.whatsappConfigured));
+
       const drafts: Record<number, { home: string; office: string; active: boolean }> = {};
-      for (const r of ratesRes.data || []) {
+      for (const r of data.deliveryRates || []) {
         drafts[r.wilaya_code] = {
           home: r.home_price === null ? '' : String(r.home_price),
           office: r.office_price === null ? '' : String(r.office_price),
@@ -325,7 +263,7 @@ export function AdminPage() {
       setRateDrafts(drafts);
 
       const sDrafts: Record<string, string> = {};
-      for (const p of prodsRes.data || []) {
+      for (const p of data.products || []) {
         sDrafts[p.id] = String(p.stock_quantity);
       }
       setStockDrafts(sDrafts);
@@ -334,7 +272,7 @@ export function AdminPage() {
     } finally {
       setLoadingData(false);
     }
-  }, [authToken, flashError]);
+  }, [authToken, clearAdminSessionData, flashError, lang]);
 
   useEffect(() => {
     if (authToken) {
@@ -344,7 +282,6 @@ export function AdminPage() {
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase) return;
     setAuthError(null);
     setAuthDiagnosticHint(null);
     const cleanEmail = normalizeAuthEmail(authEmail);
@@ -363,71 +300,25 @@ export function AdminPage() {
     manualLoginInFlightRef.current = true;
 
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password,
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ email: cleanEmail, password }),
       });
-
-      if (error || !data.session || !data.user) {
-        const errWithMeta = error as { message?: string; status?: number; code?: string } | null;
-        const rawMsg = errWithMeta?.message || '';
-        const errCode = errWithMeta?.code || 'unknown';
-        const errStatus = errWithMeta?.status ?? null;
-        const lowerMsg = rawMsg.toLowerCase();
-
-        // Safe diagnostic log: NEVER logs password, API keys, or session tokens
-        console.warn('[DecoHouse AdminAuth]', {
-          projectHost: supabaseAuthDiagnostics.projectHost,
-          urlSource: supabaseAuthDiagnostics.urlSource,
-          keySource: supabaseAuthDiagnostics.keySource,
-          keyFormat: supabaseAuthDiagnostics.keyFormat,
-          email: cleanEmail,
-          emailNormalizedChanged: cleanEmail !== authEmail,
-          errorCode: errCode,
-          errorStatus: errStatus,
-        });
-
-        setAuthDiagnosticHint(
-          `Host: ${supabaseAuthDiagnostics.projectHost} · Key: ${supabaseAuthDiagnostics.keyFormat} (${supabaseAuthDiagnostics.keySource}) · Status: ${errStatus ?? 'N/A'} · Code: ${errCode}`
-        );
-
-        if (errCode === 'invalid_credentials' || lowerMsg.includes('invalid login credentials')) {
-          setAuthError(
-            lang === 'ar'
-              ? 'بيانات الدخول غير صحيحة (Invalid login credentials): رفض خادم المصادقة في Supabase البريد الإلكتروني أو كلمة المرور. تأكد من عدم تغيير كلمة المرور مؤخراً من الإعدادات أو لوحة Supabase، ومن حالة الأحرف الكبيرة/الصغيرة.'
-              : 'Identifiants invalides (Invalid login credentials) : Supabase Auth a rejeté cette combinaison e-mail / mot de passe. Vérifiez si le mot de passe a été modifié récemment et contrôlez les majuscules/minuscules.'
-          );
-        } else if (errCode === 'email_not_confirmed' || lowerMsg.includes('email not confirmed')) {
-          setAuthError(
-            lang === 'ar'
-              ? 'البريد الإلكتروني غير مؤكد في Supabase Auth (email_not_confirmed).'
-              : 'Adresse e-mail non confirmée dans Supabase Auth (email_not_confirmed).'
-          );
-        } else if (errStatus === 401 || lowerMsg.includes('invalid api key') || lowerMsg.includes('apikey')) {
-          setAuthError(
-            lang === 'ar'
-              ? 'مفتاح Supabase العام (Publishable/Anon Key) غير مطابق لمشروع Supabase المستهدف.'
-              : 'La clé publique Supabase (Publishable/Anon Key) ne correspond pas au projet ciblé.'
-          );
-        } else if (errStatus === 429 || errCode === 'over_request_rate_limit' || lowerMsg.includes('rate limit')) {
-          setAuthError(
-            lang === 'ar'
-              ? 'تم تجاوز الحد المسموح لمحاولات الدخول مؤقتاً. انتظر قليلاً ثم أعد المحاولة.'
-              : 'Trop de tentatives de connexion. Veuillez patienter quelques instants avant de réessayer.'
-          );
-        } else if (lowerMsg.includes('failed to fetch') || lowerMsg.includes('network')) {
-          setAuthError(
-            lang === 'ar'
-              ? 'تعذر الاتصال بخادم Supabase Auth. تحقق من الاتصال أو من صحة رابط المشروع.'
-              : 'Impossible de joindre le serveur Supabase Auth. Vérifiez la connexion ou l’URL du projet.'
-          );
-        } else {
-          setAuthError(rawMsg || (lang === 'ar' ? 'تعذر تسجيل الدخول.' : 'Échec de connexion.'));
-        }
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || (lang === 'ar' ? 'بيانات الدخول غير صحيحة.' : 'Identifiants invalides.'));
         return;
       }
-
-      await verifyAdminSession(data.session.access_token, data.user.id, data.user.email);
+      setAuthToken(data.token || 'cookie-session');
+      setVerifiedEmail(data.user.email);
+      setAuthError(null);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Network error');
     } finally {
       manualLoginInFlightRef.current = false;
       setAuthSubmitting(false);
@@ -435,40 +326,44 @@ export function AdminPage() {
   };
 
   const handleSignOut = async () => {
-    if (supabase) {
-      await supabase.auth.signOut();
-    }
+    await adminFetch('/api/admin/logout', { method: 'POST' }).catch(() => {});
     setAuthToken(null);
     setVerifiedEmail('');
     setPassword('');
     clearAdminSessionData();
   };
 
-  // Image Upload -> Supabase Storage (product-images bucket, RLS verified)
   const handleImageUpload = async (file: File) => {
-    if (!supabase || !authToken) return;
+    if (!authToken) return;
     if (file.size > 3 * 1024 * 1024) {
       flashError(lang === 'ar' ? 'يجب أن يكون حجم الصورة أقل من 3 ميغابايت' : 'L’image doit faire moins de 3 Mo');
       return;
     }
 
-    const mime = file.type;
-    const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
-    const objectName = `${Date.now()}-${crypto.randomUUID()}.${ext}`;
-
     setUploadingImage(true);
     try {
-      const { error } = await supabase.storage
-        .from('product-images')
-        .upload(objectName, file, { contentType: mime || 'image/jpeg', upsert: false });
+      const reader = new FileReader();
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        reader.onload = () => resolve(reader.result as string);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
 
-      if (error) {
-        flashError(error.message);
+      const res = await adminFetch('/api/admin/upload-image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fileName: file.name, dataUrl }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        flashError(data.error || 'Failed to upload image');
         return;
       }
 
-      const { data: urlData } = supabase.storage.from('product-images').getPublicUrl(objectName);
-      setEditingProduct((prev) => (prev ? { ...prev, image_url: urlData.publicUrl } : prev));
+      setEditingProduct((prev) => (prev ? { ...prev, image_url: data.url } : prev));
+    } catch (err) {
+      flashError(err instanceof Error ? err.message : 'Upload failed');
     } finally {
       setUploadingImage(false);
     }
@@ -476,7 +371,7 @@ export function AdminPage() {
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase || !editingProduct) return;
+    if (!authToken || !editingProduct) return;
 
     const cleanImageUrl = String(editingProduct.image_url || '').trim();
     if (!isSafeImageUrl(cleanImageUrl)) {
@@ -505,49 +400,73 @@ export function AdminPage() {
       is_featured: Boolean(editingProduct.is_featured),
     };
 
-    const { error } = editingProduct.id
-      ? await supabase.from('products').update(payload).eq('id', editingProduct.id)
-      : await supabase.from('products').insert(payload);
+    const isEdit = Boolean(editingProduct.id);
+    const url = isEdit ? `/api/admin/products/${editingProduct.id}` : '/api/admin/products';
+    const method = isEdit ? 'PUT' : 'POST';
 
-    if (error) {
-      flashError(error.message);
-      return;
+    try {
+      const res = await adminFetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        flashError(data.error || 'Failed to save product');
+        return;
+      }
+
+      setEditingProduct(null);
+      await loadOverview();
+      await refreshStore();
+      flashStatus(lang === 'ar' ? 'تم حفظ المنتج بنجاح' : 'Produit enregistré');
+    } catch (err) {
+      flashError(err instanceof Error ? err.message : 'Failed to save product');
     }
-
-    setEditingProduct(null);
-    await loadOverview();
-    await refreshStore();
-    flashStatus(lang === 'ar' ? 'تم حفظ المنتج بنجاح' : 'Produit enregistré');
   };
 
   const handleDeleteProduct = async (id: string) => {
-    if (!supabase) return;
-    const { error } = await supabase.from('products').delete().eq('id', id);
-    if (error) {
-      flashError(error.message);
-      return;
+    if (!authToken) return;
+    try {
+      const res = await adminFetch(`/api/admin/products/${id}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        flashError(data.error || 'Failed to delete product');
+        return;
+      }
+      await loadOverview();
+      await refreshStore();
+      flashStatus(lang === 'ar' ? 'تم حذف المنتج' : 'Produit supprimé');
+    } catch (err) {
+      flashError(err instanceof Error ? err.message : 'Failed to delete product');
     }
-    await loadOverview();
-    await refreshStore();
-    flashStatus(lang === 'ar' ? 'تم حذف المنتج' : 'Produit supprimé');
   };
 
   const handleToggleProductVisibility = async (p: Product) => {
-    if (!supabase) return;
-    const { error } = await supabase
-      .from('products')
-      .update({ is_published: !p.is_published })
-      .eq('id', p.id);
-    if (error) {
-      flashError(error.message);
-      return;
+    if (!authToken) return;
+    try {
+      const res = await adminFetch(`/api/admin/products/${p.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...p, is_published: !p.is_published }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        flashError(data.error || 'Failed to update visibility');
+        return;
+      }
+      await loadOverview();
+      await refreshStore();
+    } catch (err) {
+      flashError(err instanceof Error ? err.message : 'Failed to update visibility');
     }
-    await loadOverview();
-    await refreshStore();
   };
 
   const handleSaveProductStock = async (product: Product, explicitQty?: number) => {
-    if (!supabase || savingStockId) return;
+    if (!authToken || savingStockId) return;
     const raw = explicitQty !== undefined ? explicitQty : Number(stockDrafts[product.id] ?? product.stock_quantity);
     if (!Number.isFinite(raw)) {
       flashError(lang === 'ar' ? 'يرجى إدخال كمية مخزون صحيحة' : 'Veuillez saisir une quantité valide');
@@ -556,12 +475,14 @@ export function AdminPage() {
     const nextQty = Math.max(0, Math.floor(raw));
     setSavingStockId(product.id);
     try {
-      const { error } = await supabase
-        .from('products')
-        .update({ stock_quantity: nextQty })
-        .eq('id', product.id);
-      if (error) {
-        flashError(error.message);
+      const res = await adminFetch(`/api/admin/products/${product.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...product, stock_quantity: nextQty }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        flashError(data.error || 'Failed to save stock');
         return;
       }
       setProducts((prev) =>
@@ -570,6 +491,8 @@ export function AdminPage() {
       setStockDrafts((prev) => ({ ...prev, [product.id]: String(nextQty) }));
       await refreshStore();
       flashStatus(t.admin.stock.savedMsg);
+    } catch (err) {
+      flashError(err instanceof Error ? err.message : 'Failed to save stock');
     } finally {
       setSavingStockId(null);
     }
@@ -577,7 +500,7 @@ export function AdminPage() {
 
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase || !editingCategory) return;
+    if (!authToken || !editingCategory) return;
 
     const cleanCategoryImg = String(editingCategory.image_url || '').trim();
     if (cleanCategoryImg && !isSafeImageUrl(cleanCategoryImg)) {
@@ -602,41 +525,68 @@ export function AdminPage() {
       is_active: editingCategory.is_active !== false,
     };
 
-    const { error } = editingCategory.id
-      ? await supabase.from('categories').update(payload).eq('id', editingCategory.id)
-      : await supabase.from('categories').insert(payload);
+    const isEdit = Boolean(editingCategory.id);
+    const url = isEdit ? `/api/admin/categories/${editingCategory.id}` : '/api/admin/categories';
+    const method = isEdit ? 'PUT' : 'POST';
 
-    if (error) {
-      flashError(error.message);
-      return;
+    try {
+      const res = await adminFetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        flashError(data.error || 'Failed to save category');
+        return;
+      }
+
+      setEditingCategory(null);
+      await loadOverview();
+      await refreshStore();
+      flashStatus(lang === 'ar' ? 'تم حفظ التصنيف' : 'Catégorie enregistrée');
+    } catch (err) {
+      flashError(err instanceof Error ? err.message : 'Failed to save category');
     }
-
-    setEditingCategory(null);
-    await loadOverview();
-    await refreshStore();
-    flashStatus(lang === 'ar' ? 'تم حفظ التصنيف' : 'Catégorie enregistrée');
   };
 
   const handleDeleteCategory = async (id: string) => {
-    if (!supabase) return;
-    const { error } = await supabase.from('categories').delete().eq('id', id);
-    if (error) {
-      flashError(error.message);
-      return;
+    if (!authToken) return;
+    try {
+      const res = await adminFetch(`/api/admin/categories/${id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        flashError(data.error || 'Failed to delete category');
+        return;
+      }
+      await loadOverview();
+      await refreshStore();
+    } catch (err) {
+      flashError(err instanceof Error ? err.message : 'Failed to delete category');
     }
-    await loadOverview();
-    await refreshStore();
   };
 
   const handleOrderStatusChange = async (orderId: string, status: OrderStatus) => {
-    if (!supabase) return;
-    const { error } = await supabase.from('orders').update({ status }).eq('id', orderId);
-    if (error) {
-      flashError(error.message);
-      return;
+    if (!authToken) return;
+    try {
+      const res = await adminFetch(`/api/admin/orders/${orderId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        flashError(data.error || 'Failed to update order status');
+        return;
+      }
+      await loadOverview();
+      flashStatus(lang === 'ar' ? 'تم تحديث حالة الطلب' : 'Statut mis à jour');
+    } catch (err) {
+      flashError(err instanceof Error ? err.message : 'Failed to update order status');
     }
-    await loadOverview();
-    flashStatus(lang === 'ar' ? 'تم تحديث حالة الطلب' : 'Statut mis à jour');
   };
 
   const toggleOrderSelection = useCallback((orderId: string) => {
@@ -692,7 +642,7 @@ export function AdminPage() {
   }, [visibleOrderIds]);
 
   const handleConfirmDeleteOrders = async () => {
-    if (!supabase || !authToken || !deleteConfirmState || deletingOrders) return;
+    if (!authToken || !deleteConfirmState || deletingOrders) return;
 
     const targetOrders =
       deleteConfirmState.mode === 'single' ? [deleteConfirmState.order] : deleteConfirmState.orders;
@@ -704,59 +654,27 @@ export function AdminPage() {
 
     setDeletingOrders(true);
     try {
-      let deletedIds: string[] = [];
-
-      const { data: directRows, error: directError } = await supabase
-        .from('orders')
-        .delete()
-        .in('id', targetIds)
-        .select('id');
-
-      if (directError) {
-        const isFkError =
-          directError.code === '23503' ||
-          /foreign key|violates foreign key constraint/i.test(directError.message);
-        const isPermissionError =
-          directError.code === '42501' ||
-          /permission|rls|row-level security|policy/i.test(directError.message);
-
-        if (isFkError) {
-          const { data: rpcRows, error: rpcError } = await supabase.rpc('delete_orders_admin', {
-            p_order_ids: targetIds,
-          });
-          if (rpcError) {
-            if (/ADMIN_REQUIRED|permission|rls|policy/i.test(rpcError.message)) {
-              flashError(t.admin.orders.deletePermissionError);
-            } else {
-              flashError(t.admin.orders.deleteForeignKeyError);
-            }
-            setDeleteConfirmState(null);
-            return;
-          }
-          deletedIds = Array.isArray(rpcRows)
-            ? rpcRows
-                .map((r: { deleted_id?: string }) => r.deleted_id)
-                .filter((id): id is string => Boolean(id))
-            : [];
-        } else if (isPermissionError) {
-          flashError(t.admin.orders.deletePermissionError);
-          setDeleteConfirmState(null);
-          return;
-        } else {
-          flashError(`${t.admin.orders.deleteGenericError} (${directError.message})`);
-          setDeleteConfirmState(null);
-          return;
-        }
+      let res: Response;
+      if (deleteConfirmState.mode === 'single') {
+        res = await adminFetch(`/api/admin/orders/${targetOrders[0].id}`, {
+          method: 'DELETE',
+        });
       } else {
-        deletedIds = (directRows || []).map((r: { id: string }) => r.id);
+        res = await adminFetch('/api/admin/orders/bulk-delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ orderIds: targetIds }),
+        });
       }
 
-      if (deletedIds.length === 0) {
-        flashError(t.admin.orders.deletePermissionError);
+      const data = await res.json();
+      if (!res.ok) {
+        flashError(data.error || t.admin.orders.deleteGenericError);
         setDeleteConfirmState(null);
         return;
       }
 
+      const deletedIds: string[] = data.deletedIds || targetIds;
       const deletedSet = new Set(deletedIds);
       setOrders((prev) => prev.filter((o) => !deletedSet.has(o.id)));
       setNotificationLogs((prev) =>
@@ -779,33 +697,39 @@ export function AdminPage() {
   };
 
   const handleSaveDeliveryRate = async (rate: DeliveryRate) => {
-    if (!supabase) return;
+    if (!authToken) return;
     const draft = rateDrafts[rate.wilaya_code];
     if (!draft) return;
 
-    const { error } = await supabase
-      .from('delivery_rates')
-      .update({
-        home_price: draft.home === '' ? null : Number(draft.home),
-        office_price: draft.office === '' ? null : Number(draft.office),
-        is_active: draft.active,
-        needs_review: draft.home === '' && draft.office === '',
-        review_note: draft.home === '' || draft.office === '' ? rate.review_note : null,
-      })
-      .eq('wilaya_code', rate.wilaya_code);
+    try {
+      const res = await adminFetch(`/api/admin/delivery-rates/${rate.wilaya_code}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          home_price: draft.home === '' ? null : Number(draft.home),
+          office_price: draft.office === '' ? null : Number(draft.office),
+          is_active: draft.active,
+          needs_review: draft.home === '' && draft.office === '',
+          review_note: draft.home === '' || draft.office === '' ? rate.review_note : null,
+        }),
+      });
 
-    if (error) {
-      flashError(error.message);
-      return;
+      if (!res.ok) {
+        const data = await res.json();
+        flashError(data.error || 'Failed to update delivery rate');
+        return;
+      }
+      await loadOverview();
+      await refreshStore();
+      flashStatus(lang === 'ar' ? 'تم تحديث سعر التوصيل' : 'Tarif mis à jour');
+    } catch (err) {
+      flashError(err instanceof Error ? err.message : 'Failed to update delivery rate');
     }
-    await loadOverview();
-    await refreshStore();
-    flashStatus(lang === 'ar' ? 'تم تحديث سعر التوصيل' : 'Tarif mis à jour');
   };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase || !settingsForm) return;
+    if (!authToken || !settingsForm) return;
 
     const socialUrls = [settingsForm.instagram_url, settingsForm.facebook_url, settingsForm.tiktok_url]
       .map((u) => u.trim())
@@ -819,31 +743,37 @@ export function AdminPage() {
       return;
     }
 
-    const { error } = await supabase
-      .from('store_settings')
-      .update({
-        store_name: settingsForm.store_name.trim(),
-        phone: settingsForm.phone.trim(),
-        whatsapp_number: settingsForm.whatsapp_number.trim(),
-        instagram_url: settingsForm.instagram_url.trim(),
-        facebook_url: settingsForm.facebook_url.trim(),
-        tiktok_url: settingsForm.tiktok_url.trim(),
-        support_email: settingsForm.support_email.trim(),
-      })
-      .eq('id', 1);
+    try {
+      const res = await adminFetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          store_name: settingsForm.store_name.trim(),
+          phone: settingsForm.phone.trim(),
+          whatsapp_number: settingsForm.whatsapp_number.trim(),
+          instagram_url: settingsForm.instagram_url.trim(),
+          facebook_url: settingsForm.facebook_url.trim(),
+          tiktok_url: settingsForm.tiktok_url.trim(),
+          support_email: settingsForm.support_email.trim(),
+        }),
+      });
 
-    if (error) {
-      flashError(error.message);
-      return;
+      if (!res.ok) {
+        const data = await res.json();
+        flashError(data.error || 'Failed to update settings');
+        return;
+      }
+      await loadOverview();
+      await refreshStore();
+      flashStatus(lang === 'ar' ? 'تم حفظ إعدادات المتجر' : 'Paramètres enregistrés');
+    } catch (err) {
+      flashError(err instanceof Error ? err.message : 'Failed to update settings');
     }
-    await loadOverview();
-    await refreshStore();
-    flashStatus(lang === 'ar' ? 'تم حفظ إعدادات المتجر' : 'Paramètres enregistrés');
   };
 
   const handleChangeAdminPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase || changingPassword) return;
+    if (!authToken || changingPassword) return;
 
     setPasswordChangeError(null);
     setPasswordChangeSuccess(null);
@@ -867,76 +797,165 @@ export function AdminPage() {
     setChangingPassword(true);
     passwordChangeInFlightRef.current = true;
     try {
-      // 1. Re-verify current Supabase Auth user & admin role in profiles
-      const { data: userRes, error: userErr } = await supabase.auth.getUser();
-      if (userErr || !userRes?.user) {
-        setPasswordChangeError(t.admin.changePassword.unauthorizedError);
-        return;
-      }
-
-      const { data: adminProfile, error: profileErr } = await supabase
-        .from('profiles')
-        .select('id, email, role')
-        .eq('id', userRes.user.id)
-        .maybeSingle();
-
-      if (profileErr || !adminProfile || adminProfile.role !== 'admin') {
-        setPasswordChangeError(t.admin.changePassword.unauthorizedError);
-        return;
-      }
-
-      const targetEmail = (adminProfile.email || userRes.user.email || verifiedEmail || '').trim();
-      if (!targetEmail) {
-        setPasswordChangeError(t.admin.changePassword.unauthorizedError);
-        return;
-      }
-
-      // 2. Verify current password genuinely against Supabase Auth
-      const { data: verifyData, error: verifyErr } = await supabase.auth.signInWithPassword({
-        email: targetEmail,
-        password: currentAdminPassword,
+      const res = await adminFetch('/api/admin/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          currentPassword: currentAdminPassword,
+          newPassword: newAdminPassword,
+        }),
       });
 
-      if (verifyErr || !verifyData?.user || verifyData.user.id !== userRes.user.id) {
-        setPasswordChangeError(t.admin.changePassword.wrongCurrentError);
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.code === 'WRONG_CURRENT_PASSWORD' || res.status === 401) {
+          setPasswordChangeError(t.admin.changePassword.wrongCurrentError);
+        } else {
+          setPasswordChangeError(data.error || t.admin.changePassword.unauthorizedError);
+        }
         return;
-      }
-
-      // 3. Update password securely via Supabase Auth (never stored or logged locally)
-      const { error: updateErr } = await supabase.auth.updateUser({
-        password: newAdminPassword,
-      });
-
-      if (updateErr) {
-        setPasswordChangeError(updateErr.message);
-        return;
-      }
-
-      if (verifyData.session?.access_token) {
-        setAuthToken(verifyData.session.access_token);
       }
 
       setCurrentAdminPassword('');
       setNewAdminPassword('');
       setConfirmAdminPassword('');
       setPasswordChangeSuccess(t.admin.changePassword.successMsg);
+    } catch (err) {
+      setPasswordChangeError(err instanceof Error ? err.message : t.admin.changePassword.unauthorizedError);
     } finally {
       passwordChangeInFlightRef.current = false;
       setChangingPassword(false);
     }
   };
 
+  const requestEmailChangeOtp = async (targetEmail: string, currentPw: string) => {
+    if (!authToken || sendingEmailOtp) return;
+    setEmailChangeError(null);
+    setEmailChangeSuccess(null);
+
+    const cleanTargetEmail = normalizeAuthEmail(targetEmail);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTargetEmail)) {
+      setEmailChangeError(t.admin.changeEmail.invalidEmailError);
+      return;
+    }
+    if (!currentPw) {
+      setEmailChangeError(
+        lang === 'ar'
+          ? 'يرجى إدخال كلمة المرور الحالية للمتابعة.'
+          : 'Veuillez saisir votre mot de passe actuel.'
+      );
+      return;
+    }
+
+    setSendingEmailOtp(true);
+    try {
+      const res = await adminFetch('/api/admin/email-change/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          newEmail: cleanTargetEmail,
+          currentPassword: currentPw,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        if (data.code === 'COOLDOWN_ACTIVE' && typeof data.retryAfterSeconds === 'number') {
+          setEmailResendCooldown(data.retryAfterSeconds);
+        }
+        setEmailChangeError(data.error || 'فشل إرسال رمز التحقق.');
+        return;
+      }
+
+      setNewAdminEmail(data.newEmail || cleanTargetEmail);
+      setEmailChangeStep(2);
+      setEmailChangeOtp('');
+      setEmailResendCooldown(typeof data.cooldownSeconds === 'number' ? data.cooldownSeconds : 60);
+    } catch (err) {
+      setEmailChangeError(err instanceof Error ? err.message : 'Network error');
+    } finally {
+      setSendingEmailOtp(false);
+    }
+  };
+
+  const handleRequestEmailChangeOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await requestEmailChangeOtp(newAdminEmail, emailChangePassword);
+  };
+
+  const handleResendEmailChangeOtp = async () => {
+    if (emailResendCooldown > 0 || sendingEmailOtp) return;
+    if (!emailChangePassword) {
+      setEmailChangeStep(1);
+      setEmailChangeError(
+        lang === 'ar'
+          ? 'يرجى إعادة إدخال كلمة المرور الحالية لإرسال رمز جديد.'
+          : 'Veuillez ressaisir votre mot de passe actuel.'
+      );
+      return;
+    }
+    await requestEmailChangeOtp(newAdminEmail, emailChangePassword);
+  };
+
+  const handleVerifyEmailChangeOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken || verifyingEmailOtp) return;
+    setEmailChangeError(null);
+    setEmailChangeSuccess(null);
+
+    const cleanOtp = emailChangeOtp.replace(/\D/g, '');
+    if (cleanOtp.length !== 6) {
+      setEmailChangeError(t.admin.changeEmail.invalidOtpError);
+      return;
+    }
+
+    setVerifyingEmailOtp(true);
+    try {
+      const res = await adminFetch('/api/admin/email-change/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          newEmail: normalizeAuthEmail(newAdminEmail),
+          otp: cleanOtp,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setEmailChangeError(data.error || 'فشل التحقق من الرمز.');
+        return;
+      }
+
+      const updatedEmail = data.email || normalizeAuthEmail(newAdminEmail);
+      setVerifiedEmail(updatedEmail);
+      setEmailChangePassword('');
+      setEmailChangeOtp('');
+      setNewAdminEmail('');
+      setEmailChangeStep(1);
+      setEmailChangeOpen(false);
+      setEmailResendCooldown(0);
+      setEmailChangeSuccess(t.admin.changeEmail.successMsg);
+      flashStatus(t.admin.changeEmail.successMsg);
+    } catch (err) {
+      setEmailChangeError(err instanceof Error ? err.message : 'Network error');
+    } finally {
+      setVerifyingEmailOtp(false);
+    }
+  };
+
   const handleSendAdminResetEmail = async () => {
-    if (!supabase) return;
     setSendingAdminResetEmail(true);
     setAdminResetEmailStatus(null);
     try {
       const targetEmail = verifiedEmail || 'yt742628@gmail.com';
-      const { error } = await supabase.auth.resetPasswordForEmail(targetEmail, {
-        redirectTo: `${window.location.origin}/reset-password`,
+      const res = await fetch('/api/admin/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: targetEmail }),
       });
-      if (error) {
-        setAdminResetEmailStatus(error.message);
+      const data = await res.json();
+      if (!res.ok) {
+        setAdminResetEmailStatus(data.error || 'فشل إرسال البريد');
         return;
       }
       setAdminResetEmailStatus(t.admin.resetPasswordPage.emailSentMsg);
@@ -948,7 +967,6 @@ export function AdminPage() {
   };
 
   const handleForgotPassword = async () => {
-    if (!supabase) return;
     setAuthError(null);
     setForgotPasswordMessage(null);
     const cleanEmail = normalizeAuthEmail(authEmail);
@@ -958,11 +976,14 @@ export function AdminPage() {
     }
     setSendingForgotPassword(true);
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
-        redirectTo: `${window.location.origin}/reset-password`,
+      const res = await fetch('/api/admin/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail }),
       });
-      if (error) {
-        setAuthError(error.message);
+      const data = await res.json();
+      if (!res.ok) {
+        setAuthError(data.error || t.admin.forgotPasswordError);
         return;
       }
       setForgotPasswordMessage(t.admin.forgotPasswordSuccess);
@@ -976,9 +997,8 @@ export function AdminPage() {
   const handleTestWhatsApp = async () => {
     if (!authToken) return;
     try {
-      const res = await fetch('/api/admin/whatsapp-test', {
+      const res = await adminFetch('/api/admin/whatsapp-test', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
       });
       if (!res.headers.get('content-type')?.includes('application/json')) {
         flashError(
@@ -1033,39 +1053,12 @@ export function AdminPage() {
   if (authLoading) {
     return (
       <div className="max-w-md mx-auto px-4 py-16 text-center text-sm text-[#6B5E53]">
-        {lang === 'ar' ? 'جاري التحقق من جلسة Supabase...' : 'Vérification de la session Supabase...'}
+        {lang === 'ar' ? 'جاري التحقق من جلسة الإدارة...' : 'Vérification de la session...'}
       </div>
     );
   }
 
-  // Explicit Configuration Error when Supabase client key is absent (ZERO bypass / ZERO fake preview)
-  if (!isSupabaseClientConfigured || !supabase) {
-    return (
-      <div className="max-w-lg mx-auto px-4 py-12">
-        <div className="bg-white border border-rose-200 rounded-2xl p-6 sm:p-8 space-y-4 shadow-sm">
-          <div className="w-12 h-12 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center">
-            <ShieldAlert className="w-6 h-6" />
-          </div>
-          <h1 className="font-display text-2xl font-bold text-[#1C1714]">{t.admin.title}</h1>
-          <p className="text-sm text-rose-800 leading-relaxed">{t.admin.supabaseNotConfigured}</p>
-          <div className="rounded-xl bg-[#FAF6F0] border border-[#E6DDD0] p-4 text-xs text-[#4B4138] space-y-1.5 font-mono-num" dir="ltr">
-            <div>VITE_SUPABASE_URL = {SUPABASE_PROJECT_URL}</div>
-            <div>VITE_SUPABASE_PUBLISHABLE_KEY = (missing)</div>
-            <div>VITE_SUPABASE_ANON_KEY = (missing)</div>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate('/')}
-            className="h-10 px-5 rounded-full bg-[#15120F] text-white text-xs font-semibold cursor-pointer"
-          >
-            {t.admin.backToStore}
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  // Real Supabase Auth Login Gate (Email + Password only)
+  // Neon PostgreSQL Admin Login Gate (Email + Password only)
   if (!authToken) {
     return (
       <div className="max-w-md mx-auto px-4 py-12">
@@ -1174,7 +1167,7 @@ export function AdminPage() {
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-[#1C1714]">{t.admin.title}</h1>
           <p className="text-xs text-[#6B5E53] font-mono-num" dir="ltr">
-            {verifiedEmail} · Supabase Auth + RLS
+            {verifiedEmail} · Neon PostgreSQL
           </p>
         </div>
 
@@ -2335,6 +2328,247 @@ export function AdminPage() {
               )}
             </div>
           </form>
+
+          {/* Change Admin Email via 6-Digit OTP (Resend + Neon PostgreSQL) */}
+          <div className="lg:col-span-2 bg-white border border-[#E6DDD0] rounded-2xl p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#F4ECE2] text-[#8E6345] flex items-center justify-center shrink-0">
+                  <Mail className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="font-bold text-lg text-[#1C1714]">{t.admin.changeEmail.title}</h2>
+                  <p className="text-xs text-[#6B5E53]">{t.admin.changeEmail.subtitle}</p>
+                </div>
+              </div>
+
+              {!emailChangeOpen && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmailChangeOpen(true);
+                    setEmailChangeStep(1);
+                    setEmailChangeError(null);
+                    setEmailChangeSuccess(null);
+                    setEmailChangeOtp('');
+                  }}
+                  className="h-10 px-5 rounded-full bg-[#8E6345] hover:bg-[#7A5339] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Mail className="w-4 h-4" />
+                  <span>{t.admin.changeEmail.startBtn}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E6DDD0] flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#6B5E53]">
+                {t.admin.changeEmail.currentEmailLabel}
+              </span>
+              <span className="text-sm font-mono-num font-bold text-[#1C1714]" dir="ltr">
+                {verifiedEmail}
+              </span>
+            </div>
+
+            {emailChangeSuccess && (
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs sm:text-sm flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{emailChangeSuccess}</span>
+              </div>
+            )}
+
+            {emailChangeError && (
+              <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs sm:text-sm flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{emailChangeError}</span>
+              </div>
+            )}
+
+            {emailChangeOpen && (
+              <div className="border-t border-[#EFE6DA] pt-5 space-y-5">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span
+                    className={`px-3 py-1.5 rounded-lg border font-semibold ${
+                      emailChangeStep === 1
+                        ? 'bg-[#8E6345] border-[#8E6345] text-white'
+                        : 'bg-[#FAF6F0] border-[#E6DDD0] text-[#6B5E53]'
+                    }`}
+                  >
+                    {t.admin.changeEmail.step1Label}
+                  </span>
+                  <span
+                    className={`px-3 py-1.5 rounded-lg border font-semibold ${
+                      emailChangeStep === 2
+                        ? 'bg-[#8E6345] border-[#8E6345] text-white'
+                        : 'bg-[#FAF6F0] border-[#E6DDD0] text-[#6B5E53]'
+                    }`}
+                  >
+                    {t.admin.changeEmail.step2Label}
+                  </span>
+                </div>
+
+                {emailChangeStep === 1 ? (
+                  <form onSubmit={handleRequestEmailChangeOtp} className="space-y-4 max-w-xl">
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium text-[#1C1714]">
+                        {t.admin.changeEmail.newEmailLabel} *
+                      </span>
+                      <input
+                        type="email"
+                        required
+                        dir="ltr"
+                        autoComplete="email"
+                        placeholder="new-admin@example.com"
+                        value={newAdminEmail}
+                        onChange={(e) => setNewAdminEmail(e.target.value)}
+                        className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 text-sm font-mono-num focus:outline-none focus:border-[#8E6345]"
+                      />
+                    </label>
+
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium text-[#1C1714]">
+                        {t.admin.changeEmail.currentPasswordLabel} *
+                      </span>
+                      <div className="relative">
+                        <input
+                          type={showEmailChangePw ? 'text' : 'password'}
+                          required
+                          dir="ltr"
+                          autoComplete="current-password"
+                          value={emailChangePassword}
+                          onChange={(e) => setEmailChangePassword(e.target.value)}
+                          className="w-full h-10 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-3 pe-10 text-sm focus:outline-none focus:border-[#8E6345]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowEmailChangePw((v) => !v)}
+                          aria-label={showEmailChangePw ? 'Hide' : 'Show'}
+                          className="absolute inset-y-0 end-2.5 flex items-center text-[#6B5E53] hover:text-[#1C1714] cursor-pointer"
+                        >
+                          {showEmailChangePw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </label>
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <button
+                        type="submit"
+                        disabled={sendingEmailOtp}
+                        className="h-11 px-6 rounded-full bg-[#15120F] hover:bg-[#2A241E] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <Mail className="w-4 h-4" />
+                        <span>
+                          {sendingEmailOtp
+                            ? t.admin.changeEmail.sendingOtpBtn
+                            : t.admin.changeEmail.sendOtpBtn}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={sendingEmailOtp}
+                        onClick={() => {
+                          setEmailChangeOpen(false);
+                          setEmailChangeError(null);
+                          setEmailChangePassword('');
+                          setEmailChangeOtp('');
+                        }}
+                        className="h-11 px-5 rounded-full border border-[#E6DDD0] hover:bg-[#FAF6F0] text-sm font-medium text-[#1C1714] cursor-pointer"
+                      >
+                        {t.admin.changeEmail.cancelBtn}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <form onSubmit={handleVerifyEmailChangeOtp} className="space-y-4 max-w-xl">
+                    <div className="p-3.5 rounded-xl bg-[#FAF6F0] border border-[#E6DDD0] text-xs sm:text-sm text-[#1C1714] space-y-1">
+                      <div>
+                        {t.admin.changeEmail.otpSentInfoPrefix}{' '}
+                        <span className="font-mono-num font-bold text-[#8E6345]" dir="ltr">
+                          {newAdminEmail}
+                        </span>
+                      </div>
+                      <div className="text-xs text-[#6B5E53]">{t.admin.changeEmail.otpValidityHint}</div>
+                    </div>
+
+                    <label className="block space-y-1">
+                      <span className="text-xs font-medium text-[#1C1714]">
+                        {t.admin.changeEmail.otpInputLabel} *
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]{6}"
+                        maxLength={6}
+                        required
+                        dir="ltr"
+                        autoComplete="one-time-code"
+                        placeholder="000000"
+                        value={emailChangeOtp}
+                        onChange={(e) => setEmailChangeOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        className="w-full h-12 rounded-lg border border-[#E6DDD0] bg-[#FAF6F0] px-4 text-center text-xl font-mono-num font-bold tracking-[0.5em] text-[#1C1714] focus:outline-none focus:border-[#8E6345]"
+                      />
+                    </label>
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <button
+                        type="submit"
+                        disabled={verifyingEmailOtp || emailChangeOtp.length !== 6}
+                        className="h-11 px-6 rounded-full bg-[#8E6345] hover:bg-[#7A5339] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>
+                          {verifyingEmailOtp
+                            ? t.admin.changeEmail.verifyingBtn
+                            : t.admin.changeEmail.verifyBtn}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={emailResendCooldown > 0 || sendingEmailOtp || verifyingEmailOtp}
+                        onClick={() => void handleResendEmailChangeOtp()}
+                        className="h-11 px-5 rounded-full border border-[#E6DDD0] hover:bg-[#FAF6F0] disabled:opacity-55 text-xs sm:text-sm font-semibold text-[#1C1714] cursor-pointer"
+                      >
+                        {sendingEmailOtp
+                          ? t.admin.changeEmail.sendingOtpBtn
+                          : emailResendCooldown > 0
+                          ? `${t.admin.changeEmail.resendCountdownPrefix} ${emailResendCooldown} ${t.admin.changeEmail.secondsSuffix}`
+                          : t.admin.changeEmail.resendBtn}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={verifyingEmailOtp || sendingEmailOtp}
+                        onClick={() => {
+                          setEmailChangeStep(1);
+                          setEmailChangeOtp('');
+                          setEmailChangeError(null);
+                        }}
+                        className="h-11 px-4 rounded-full text-xs sm:text-sm font-medium text-[#6B5E53] hover:text-[#1C1714] cursor-pointer"
+                      >
+                        {t.admin.changeEmail.editEmailBtn}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={verifyingEmailOtp || sendingEmailOtp}
+                        onClick={() => {
+                          setEmailChangeOpen(false);
+                          setEmailChangeStep(1);
+                          setEmailChangeError(null);
+                          setEmailChangePassword('');
+                          setEmailChangeOtp('');
+                        }}
+                        className="h-11 px-4 rounded-full text-xs sm:text-sm font-medium text-[#6B5E53] hover:text-[#1C1714] cursor-pointer"
+                      >
+                        {t.admin.changeEmail.cancelBtn}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* WhatsApp Business Cloud API Status & Logs */}
           <div className="lg:col-span-2 bg-white border border-[#E6DDD0] rounded-2xl p-6 space-y-4">

@@ -4,7 +4,6 @@ import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
 import { formatCurrency } from '../i18n/translations';
 import type { DeliveryMethod } from '../types/store';
-import { isSupabaseClientConfigured, supabase } from '../lib/supabase';
 
 function isValidAlgerianPhone(raw: string): boolean {
   const digits = raw.replace(/[^0-9]/g, '');
@@ -122,31 +121,7 @@ export function CheckoutPage() {
       });
 
       const contentType = res.headers.get('content-type') || '';
-      if (res.status === 404 || res.status === 405 || !contentType.includes('application/json')) {
-        if (isSupabaseClientConfigured && supabase) {
-          const digits = payload.phone.replace(/[^0-9]/g, '');
-          const cleanPhone = digits.startsWith('213') ? '0' + digits.slice(3) : digits;
-          const { data: rpcData, error: rpcError } = await supabase.rpc('create_order_atomic', {
-            p_idempotency_key: payload.idempotencyKey || null,
-            p_first_name: payload.firstName,
-            p_last_name: payload.lastName,
-            p_phone: cleanPhone,
-            p_wilaya_code: payload.wilayaCode,
-            p_commune: payload.commune,
-            p_delivery_method: payload.deliveryMethod,
-            p_address: payload.deliveryMethod === 'home' ? payload.address : null,
-            p_items: payload.items,
-          });
-          if (rpcError || !rpcData) {
-            setErrorMsg(rpcError?.message || t.checkout.errors.submitFailed);
-            return;
-          }
-          setConfirmedOrder(rpcData);
-          clearCart();
-          setIdempotencyKey(`ord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
-          await refreshStore();
-          return;
-        }
+      if (!contentType.includes('application/json')) {
         setErrorMsg(t.checkout.errors.submitFailed);
         return;
       }
